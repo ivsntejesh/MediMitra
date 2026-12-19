@@ -159,7 +159,7 @@ async function main() {
   state.concern = await ask('e.g. My knee hurts');
   if (await redFlagStop(state.concern)) return;
 
-  if (await followUps('first', 3, [
+  if (await followUps('first', 4, [
     { q: 'When did it start, and what is it stopping you from doing?', hint: 'e.g. Since Saturday, stairs hurt' },
   ])) return;
   state.details = answersSoFar();
@@ -184,29 +184,34 @@ async function main() {
   await bookSlot(confirmed);
 }
 
-// Ask up to `max` follow-ups. With AI on, the model picks the most useful
-// next question and quick replies from everything said so far. On any AI
-// failure before the first AI question, ask the scripted questions instead.
+// Call an /ai route. AI drives the chat: on failure retry once quietly,
+// then show "Try again" until it answers. No scripted substitute.
+async function aiCall(path, body, waitText) {
+  for (let attempt = 0; ; attempt++) {
+    const t = typing(waitText);
+    const r = await api('POST', path, body);
+    t.done();
+    if (r.ok) return r.data;
+    if (attempt === 0) continue;
+    error('I\'m having trouble thinking of the next step. Please try again.');
+    await choose([{ label: 'Try again', value: 'retry', primary: true }], { echo: false });
+  }
+}
+
+// Ask up to `max` follow-ups. With AI on (key set), the model picks the most
+// useful next question and quick replies from everything said so far.
+// Scripted questions are used only when no AI key is configured.
 // Returns true if the flow was stopped for a possible emergency.
 async function followUps(stage, max, scripted) {
   let asked = 0;
-  let aiOk = state.ai;
   for (let i = 0; i < max; i++) {
     let q = null;
-    if (aiOk) {
-      const t = typing('…');
-      const r = await api('POST', '/ai/next', { concern: state.concern, turns: state.turns, language: stage === 'text' ? state.language : 'en', stage });
-      t.done();
-      if (r.ok) {
-        if (r.data.redFlag) return redFlagStop('', true);
-        if (r.data.done || !r.data.question) break;
-        q = { q: r.data.question, chips: r.data.quickReplies || [] };
-      } else {
-        aiOk = false;
-        if (asked > 0) break;
-      }
-    }
-    if (!q) {
+    if (state.ai) {
+      const d = await aiCall('/ai/next', { concern: state.concern, turns: state.turns, language: stage === 'text' ? state.language : 'en', stage }, '…');
+      if (d.redFlag) return redFlagStop('', true);
+      if (d.done || !d.question) break;
+      q = { q: d.question, chips: d.quickReplies || [] };
+    } else {
       const s = scripted[asked];
       if (!s) break;
       q = { q: s.q, hint: s.hint, chips: [] };
@@ -224,14 +229,12 @@ function answersSoFar() {
   return state.turns.map((t) => t.a.trim().replace(/[.\s]+$/, '')).filter(Boolean).join('. ');
 }
 
-// Short handoff for the call (and B's text intake). AI draft if available,
-// otherwise the patient's own answers joined. Never invented.
+// Short handoff for the call (and B's text intake): AI draft, or the
+// patient's own answers joined when no AI key is configured. Never invented.
 async function draftDetails() {
   if (!state.ai) return answersSoFar();
-  const t = typing('Getting your details ready…');
-  const r = await api('POST', '/ai/summary', { concern: state.concern, turns: state.turns });
-  t.done();
-  return r.ok && r.data.summary ? r.data.summary : answersSoFar();
+  const d = await aiCall('/ai/summary', { concern: state.concern, turns: state.turns }, 'Getting your details ready…');
+  return d.summary || answersSoFar();
 }
 
 async function redFlagStop(text, force) {

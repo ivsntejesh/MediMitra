@@ -1,14 +1,14 @@
 'use strict';
 // Smart follow-ups for the patient chat, via Sarvam token factory
 // (OpenAI-style /v2/chat/completions, model gemma4 = Gemma 4 31B).
-// The key stays server-side. Any error, timeout or missing key returns 503
-// and the browser falls back to the scripted questions.
+// The key stays server-side. Any error or timeout returns 503; the browser
+// retries and offers "Try again". Scripted questions only when no key is set.
 const express = require('express');
 
 const BASE = process.env.SARVAM_BASE_URL || 'https://api.sarvam.ai';
 const MODEL = process.env.SARVAM_MODEL || 'gemma4';
-const NEXT_TIMEOUT_MS = Number(process.env.AI_TIMEOUT_MS || 4000);
-const SUMMARY_TIMEOUT_MS = Number(process.env.AI_SUMMARY_TIMEOUT_MS || 6000);
+const NEXT_TIMEOUT_MS = Number(process.env.AI_TIMEOUT_MS || 8000);
+const SUMMARY_TIMEOUT_MS = Number(process.env.AI_SUMMARY_TIMEOUT_MS || 10000);
 
 const LANG = { en: 'English', hi: 'Hindi', kn: 'Kannada', ta: 'Tamil', te: 'Telugu' };
 
@@ -98,7 +98,7 @@ module.exports = function aiRouter() {
       console.log(`[ai] next ${Date.now() - t0}ms done=${reply.done} redFlag=${reply.redFlag}`);
       res.json(reply);
     } catch (err) {
-      console.log(`[ai] next fallback (${err.code || err.name || err.message}) ${Date.now() - t0}ms`);
+      console.log(`[ai] next failed (${err.code || err.name || err.message}) ${Date.now() - t0}ms`);
       res.status(503).json({ error: 'ai_unavailable' });
     }
   });
@@ -116,7 +116,7 @@ module.exports = function aiRouter() {
       console.log(`[ai] summary ${Date.now() - t0}ms`);
       res.json({ summary, unknowns });
     } catch (err) {
-      console.log(`[ai] summary fallback (${err.code || err.name || err.message}) ${Date.now() - t0}ms`);
+      console.log(`[ai] summary failed (${err.code || err.name || err.message}) ${Date.now() - t0}ms`);
       res.status(503).json({ error: 'ai_unavailable' });
     }
   });

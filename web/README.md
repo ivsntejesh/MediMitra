@@ -6,17 +6,17 @@ npm start        # http://localhost:3000
 npm test         # contract + proxy smoke tests
 ```
 
-Env (see `.env.example`): `PORT`, `FIXTURES=all|voice|clinic|none`, `VOICE_URL`, `CLINIC_URL`, `SARVAM_API_KEY`, `SARVAM_MODEL` (default `gemma4`), `AI_TIMEOUT_MS` (default 4000).
+Env (see `.env.example`): `PORT`, `FIXTURES=all|voice|clinic|none`, `VOICE_URL`, `CLINIC_URL`, `SARVAM_API_KEY`, `SARVAM_MODEL` (default `gemma4`), `AI_TIMEOUT_MS` (default 8000).
 
 ## Smart follow-ups (optional)
 
 Copy `.env.example` to `.env` and set `SARVAM_API_KEY`. The server then calls Sarvam token factory (`POST https://api.sarvam.ai/v2/chat/completions`, model `gemma4` = Gemma 4 31B) to:
 
-- pick the next most useful question from what the patient has said, with tap-able quick replies (up to 3 before the call, up to 3 more in chat, in the patient's language once chosen)
+- pick the next most useful question from what the patient has said, with tap-able quick replies (up to 4 before the call, up to 3 more in chat, in the patient's language once chosen)
 - draft the short handoff line sent to B as `details`
 - flag possible emergencies (on top of the keyword check)
 
-The key never reaches the browser. If the key is missing, Sarvam errors, or a reply takes longer than `AI_TIMEOUT_MS`, `/ai/*` returns 503 and the chat silently uses the scripted questions. No diagnosis or treatment advice; contract v1 unchanged.
+The key never reaches the browser. With a key set, AI drives the chat: if Sarvam errors or takes longer than `AI_TIMEOUT_MS`, the browser retries once, then shows "Try again". There is no scripted substitute. Scripted questions are used only when no key is configured. No diagnosis or treatment advice; contract v1 unchanged.
 
 Flow: concern -> when/impact -> language -> "Call me now" or "Continue in chat" -> summary shown for correction -> slots in IST -> booking.
 
