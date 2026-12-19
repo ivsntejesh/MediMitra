@@ -24,6 +24,11 @@ function phoneOf(booking) {
 function scheduledCalls({
   env = process.env, fetcher = fetch, now = Date.now,
   schedule = setTimeout, contextFor = async () => ({}), log = console.log,
+  // Live result handling: bolna client (placeCall/getExecution), interpretIntake,
+  // onResult(rec, result) to persist the summary, bookingFor(intakeId) for a
+  // visit booked during the call.
+  bolna = null, interpret = null, onResult = async () => {}, bookingFor = () => null,
+  resultPollMs = 5000, resultGiveUpMs = Number(env.LIVE_INTAKE_TIMEOUT_MS) || 15 * 60000,
 } = {}) {
   const apiKey = env.CAL_API_KEY;
   const eventTypeId = Number(env.CAL_CALLBACK_EVENT_ID);
@@ -62,26 +67,62 @@ function scheduledCalls({
         scheduled_for: new Date(rec.startsAt).toLocaleString('en-IN', { timeZone: zone }),
       };
       if (!live) {
-        rec.state = 'simulated'; rec.userData = user_data;
-        log('[voice] simulated scheduled call', rec.uid); return;
+        rec.userData = user_data; rec.mode = 'mock';
+        log('[voice] simulated scheduled call', rec.uid);
+        const summary = 'Simulated call. ' + (ctx.summary || user_data.concern || 'No details from chat.');
+        return finish(rec, { state: 'complete', summary, unknowns: ['Medicines'], possibleEmergency: false });
       }
-      const r = await fetcher(BOLNA + '/call', {
-        method: 'POST', signal: AbortSignal.timeout(10000),
-        headers: { Authorization: 'Bearer ' + env.BOLNA_API_KEY, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          agent_id: env.BOLNA_AGENT_ID, recipient_phone_number: rec.phone,
-          ...(env.BOLNA_FROM_NUMBER ? { from_phone_number: env.BOLNA_FROM_NUMBER } : {}),
-          user_data,
-        }),
-      });
-      const data = await r.json().catch(() => ({}));
-      if (!r.ok || !data.execution_id) throw new Error('bolna ' + r.status + ' ' + (data.message || ''));
-      rec.state = 'queued'; rec.executionId = data.execution_id;
-      log('[voice] scheduled call placed', rec.uid, data.execution_id);
+      rec.mode = 'live';
+      const agentId = env.BOLNA_INTAKE_AGENT_ID || env.BOLNA_AGENT_ID;
+      if (bolna) {
+        rec.executionId = await bolna.placeCall({ agentId, to: rec.phone, from: env.BOLNA_FROM_NUMBER || undefined,
+          userData: user_data, language: user_data.language });
+      } else {
+        const r = await fetcher(BOLNA + '/call', {
+          method: 'POST', signal: AbortSignal.timeout(10000),
+          headers: { Authorization: 'Bearer ' + env.BOLNA_API_KEY, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ agent_id: agentId, recipient_phone_number: rec.phone,
+            ...(env.BOLNA_FROM_NUMBER ? { from_phone_number: env.BOLNA_FROM_NUMBER } : {}), user_data }),
+        });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok || !data.execution_id) throw new Error('bolna ' + r.status + ' ' + (data.message || ''));
+        rec.executionId = data.execution_id;
+      }
+      rec.state = 'queued'; rec.dialledAt = now();
+      log('[voice] scheduled call placed', rec.uid, rec.executionId);
+      watch(rec);
     } catch (err) {
       rec.state = 'failed'; rec.error = String(err.message || err).slice(0, 200);
       log('[voice] scheduled call failed', rec.uid, rec.error);
     }
+  }
+
+  // Stores the call outcome on the record so GET /scheduled-calls can show it.
+  async function finish(rec, result) {
+    if (result.state === 'complete') {
+      Object.assign(rec, { state: 'completed', summary: result.summary, unknowns: result.unknowns || [],
+        corrections: result.corrections || [], possibleEmergency: Boolean(result.possibleEmergency) });
+      try { await onResult(rec, result); } catch (e) { log('[voice] could not save callback summary', rec.uid, e.message); }
+      log('[voice] scheduled call completed', rec.uid);
+    } else if (result.state === 'failed') {
+      Object.assign(rec, { state: 'failed', error: String(result.error || 'call_failed').slice(0, 200) });
+      log('[voice] scheduled call failed', rec.uid, rec.error);
+    }
+  }
+
+  // Polls Bolna for the execution until it completes, fails or times out.
+  function watch(rec) {
+    const tick = async () => {
+      if (rec.state !== 'queued') return;
+      try {
+        const result = interpret(await bolna.getExecution(rec.executionId));
+        await finish(rec, result);
+      } catch (e) { log('[voice] callback execution check failed', rec.uid, e.message); }
+      if (rec.state !== 'queued') return;
+      if (now() - rec.dialledAt > resultGiveUpMs) { Object.assign(rec, { state: 'failed', error: 'timeout' }); return; }
+      schedule(tick, resultPollMs)?.unref?.();
+    };
+    if (bolna && interpret) schedule(tick, resultPollMs)?.unref?.();
   }
 
   function track(b) {
@@ -155,8 +196,16 @@ function scheduledCalls({
     return u.toString();
   }
 
-  const view = r => ({ uid: r.uid, startsAt: r.startsAt, state: r.state, intakeId: r.intakeId,
-    phone: r.phone ? r.phone.slice(0, 3) + '****' + r.phone.slice(-3) : null, executionId: r.executionId, error: r.error });
+  const view = r => {
+    const out = { uid: r.uid, startsAt: r.startsAt, state: r.state, mode: r.mode, intakeId: r.intakeId,
+      phone: r.phone ? r.phone.slice(0, 3) + '****' + r.phone.slice(-3) : null, executionId: r.executionId, error: r.error };
+    if (r.state === 'completed') {
+      Object.assign(out, { summary: r.summary, unknowns: r.unknowns, possibleEmergency: r.possibleEmergency });
+      const booking = r.intakeId ? bookingFor(r.intakeId) : null; // Booked during the call via /tools/book.
+      if (booking) out.booking = booking;
+    }
+    return out;
+  };
 
   function start(intervalMs = Number(env.CAL_POLL_MS || 30000)) {
     if (!enabled) { log('[voice] Cal.com callbacks off (set CAL_API_KEY and CAL_CALLBACK_EVENT_ID)'); return; }

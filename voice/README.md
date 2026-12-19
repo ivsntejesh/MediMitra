@@ -64,7 +64,7 @@ Endpoints (also reachable from web/ as `/voice/...`):
 - `GET /scheduled-calls/slots` → `{slots:[ISO start, ...]}` next 3 days
 - `POST /scheduled-calls` `{intakeId?, start, phone (E.164), name?}` → books on Cal.com and arms the call
 - `GET /scheduled-calls/link?intakeId=...` → public booking URL that carries the intake ID
-- `GET /scheduled-calls` → armed / simulated / queued / failed / cancelled calls (phone masked)
+- `GET /scheduled-calls` → calls with `state` scheduled / dialling / queued / completed / failed / cancelled (phone masked). After dialling, voice polls Bolna `GET /executions/{id}` every 5 s; on `completed` it adds `summary`, `unknowns`, `possibleEmergency` and `booking` (if booked during the call) and saves the summary to memory for the intake's patient. Mock mode completes at once with a "Simulated call." summary.
 - `POST /scheduled-calls/poll` → poll Cal.com now (for demos)
 
 At the slot start the booking is re-read; cancelled or moved bookings are not

@@ -213,7 +213,16 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
   // Patient-chosen callback slots (Cal.com) dialled by the Bolna agent.
   const { scheduledCalls } = require('./scheduled-calls');
   const callbacks = scheduledCalls({
-    env,
+    env, bolna, interpret: interpretIntake,
+    bookingFor: intakeId => intakes.get(intakeId)?.booking || null,
+    onResult: async (rec, result) => {
+      const record = rec.intakeId ? intakes.get(rec.intakeId) : null;
+      const shared = await memoryFor(record?.patientId);
+      if (shared && rec.intakeId && rec.executionId)
+        await shared.update(rec.intakeId, result.summary, 'call-' + digest(rec.executionId));
+      if (record) Object.assign(record, { summary: result.summary, unknowns: result.unknowns,
+        possibleEmergency: result.possibleEmergency });
+    },
     contextFor: async intakeId => {
       const record = intakeId ? intakes.get(intakeId) : null;
       if (!record) return {};
