@@ -1,12 +1,16 @@
 'use strict';
 // Smart follow-ups for the patient chat, via Sarvam token factory
-// (OpenAI-style /v2/chat/completions, model gemma4 = Gemma 4 31B).
+// (OpenAI-style /v2/chat/completions). Default model sarvam-105b (Indic-first);
+// set SARVAM_MODEL=gemma4 for Gemma 4 31B.
 // The key stays server-side. Any error or timeout returns 503; the browser
 // retries and offers "Try again". Scripted questions only when no key is set.
 const express = require('express');
 
 const BASE = process.env.SARVAM_BASE_URL || 'https://api.sarvam.ai';
-const MODEL = process.env.SARVAM_MODEL || 'gemma4';
+const MODEL = process.env.SARVAM_MODEL || 'sarvam-105b';
+// Reasoning adds latency; keep it off for chat turns unless asked.
+// gemma4 has it off by default and takes no "none" value, so omit it there.
+const REASONING = process.env.SARVAM_REASONING || (MODEL === 'gemma4' ? '' : 'none');
 const NEXT_TIMEOUT_MS = Number(process.env.AI_TIMEOUT_MS || 8000);
 const SUMMARY_TIMEOUT_MS = Number(process.env.AI_SUMMARY_TIMEOUT_MS || 10000);
 
@@ -15,6 +19,7 @@ const LANG = { en: 'English', hi: 'Hindi', kn: 'Kannada', ta: 'Tamil', te: 'Telu
 const RULES = `You are MediMitra, a clinic intake assistant in India. You help a patient get booked with a doctor.
 Hard rules:
 - Never diagnose, name a likely condition, suggest treatment or medicine, or reassure that something is fine.
+- Use simple everyday words a patient would use in that language, and the correct common word for body parts.
 - Ask exactly ONE short question at a time, in plain everyday words (max 20 words).
 - Never ask again for something the patient already said.
 - Only use facts the patient actually gave. Never invent details.
@@ -52,8 +57,9 @@ async function complete(messages, timeoutMs) {
         model: MODEL,
         messages,
         temperature: 0.3,
-        max_tokens: 300,
+        max_tokens: 400,
         response_format: { type: 'json_object' },
+        ...(REASONING ? { reasoning_effort: REASONING } : {}),
       }),
     });
     if (!res.ok) throw Object.assign(new Error(`upstream_${res.status}`), { code: `upstream_${res.status}` });

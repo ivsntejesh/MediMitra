@@ -122,7 +122,8 @@ async function aiRoutes() {
     assert.deepStrictEqual(r.data, { question: 'Which knee is it?', quickReplies: ['Left', 'Right', 'Both'], done: false, redFlag: false });
     assert.strictEqual(lastReq.url, '/v2/chat/completions');
     assert.strictEqual(lastReq.key, 'test-key');
-    assert.strictEqual(lastReq.body.model, 'gemma4');
+    assert.strictEqual(lastReq.body.model, 'sarvam-105b');
+    assert.strictEqual(lastReq.body.reasoning_effort, 'none');
     r = await j(base, 'POST', '/ai/summary', { concern: 'My knee hurts', turns: [{ q: 'Which knee?', a: 'Right' }] });
     assert.strictEqual(r.data.summary, 'Right knee pain since Saturday, worse on stairs.');
     hang = true;

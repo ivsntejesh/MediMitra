@@ -6,11 +6,11 @@ npm start        # http://localhost:3000
 npm test         # contract + proxy smoke tests
 ```
 
-Env (see `.env.example`): `PORT`, `FIXTURES=all|voice|clinic|none`, `VOICE_URL`, `CLINIC_URL`, `SARVAM_API_KEY`, `SARVAM_MODEL` (default `gemma4`), `AI_TIMEOUT_MS` (default 8000).
+Env (see `.env.example`): `PORT`, `FIXTURES=all|voice|clinic|none`, `VOICE_URL`, `CLINIC_URL`, `SARVAM_API_KEY`, `SARVAM_MODEL` (default `sarvam-105b`), `SARVAM_REASONING` (default `none`), `AI_TIMEOUT_MS` (default 8000).
 
 ## Smart follow-ups (optional)
 
-Copy `.env.example` to `.env` and set `SARVAM_API_KEY`. The server then calls Sarvam token factory (`POST https://api.sarvam.ai/v2/chat/completions`, model `gemma4` = Gemma 4 31B) to:
+Copy `.env.example` to `.env` and set `SARVAM_API_KEY`. The server then calls Sarvam token factory (`POST https://api.sarvam.ai/v2/chat/completions`, model `sarvam-105b` by default for Indian languages, reasoning off; `gemma4` = Gemma 4 31B also works) to:
 
 - pick the next most useful question from what the patient has said, with tap-able quick replies (up to 4 before the call, up to 3 more in chat, in the patient's language once chosen)
 - draft the short handoff line sent to B as `details`
