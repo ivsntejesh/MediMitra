@@ -1,0 +1,27 @@
+# web/ (role A): patient chat + integration
+
+```bash
+npm install
+npm start        # http://localhost:3000
+npm test         # contract + proxy smoke tests
+```
+
+Env (see `.env.example`): `PORT`, `FIXTURES=all|voice|clinic|none`, `VOICE_URL`, `CLINIC_URL`, `SARVAM_API_KEY`, `SARVAM_MODEL` (default `sarvam-105b`), `SARVAM_REASONING` (default `none`), `AI_TIMEOUT_MS` (default 8000).
+
+## Smart follow-ups (optional)
+
+Copy `.env.example` to `.env` and set `SARVAM_API_KEY`. The server then calls Sarvam token factory (`POST https://api.sarvam.ai/v2/chat/completions`, model `sarvam-105b` by default for Indian languages, reasoning off; `gemma4` = Gemma 4 31B also works) to:
+
+- pick the next most useful question from what the patient has said, with tap-able quick replies (up to 4 before the call, up to 3 more in chat, in the patient's language once chosen)
+- draft the short handoff line sent to B as `details`
+- flag possible emergencies (on top of the keyword check)
+
+The key never reaches the browser. With a key set, AI drives the chat: if Sarvam errors or takes longer than `AI_TIMEOUT_MS`, the browser retries once, then shows "Try again". There is no scripted substitute. Scripted questions are used only when no key is configured. No diagnosis or treatment advice; contract v1 unchanged.
+
+Flow: concern -> when/impact -> language -> "Call me now" or "Continue in chat" -> summary shown for correction -> slots in IST -> booking.
+
+- One `intakeId` per page session (`window.medimitra.intakeId` in devtools). Every proxied request logs it.
+- Call path: `POST /voice/intakes` with `consent:true`, poll `GET /voice/intakes/:id` every 2 s, up to 5 min for `mode=live`, 60 s for mock. On failure or timeout: "Try again" (same ID, no redial) or "Continue in chat".
+- Chat path: two more questions, then `POST /voice/intakes` with `consent:false`. B summarises only what was typed. If B is down, the patient can use their own words; nothing is invented.
+- Booking: `GET /clinic/slots?language=`, `POST /clinic/bookings` with the corrected summary. Buttons lock on first tap. 409 refreshes slots. Retries reuse the same intakeId + slotId so C replays.
+- Possible emergencies (chest pain, breathing trouble, etc.) stop the flow and tell the patient to call 112.
