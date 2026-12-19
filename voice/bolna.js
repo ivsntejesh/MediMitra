@@ -164,13 +164,13 @@ function interpretDebrief(execution) {
   const r = finished(execution);
   if (r.state !== 'complete') return r;
   const f = r.fields;
-  const days = Number(String(f.followup_in_days ?? '').replace(/[^\d.]/g, ''));
+  const days = Number(/^\s*(\d{1,3})(?:\s+days?)?\s*$/i.exec(String(f.followup_in_days ?? ''))?.[1]);
   return {
     state: 'complete',
-    instructions: typeof f.instructions === 'string' && !NONE.test(f.instructions.trim()) ? f.instructions.trim().slice(0, 4000) : '',
+    instructions: typeof f.instructions === 'string' && !NONE.test(f.instructions.trim()) ? f.instructions.trim() : '',
     confirmed: yes(f.doctor_confirmed),
     followupInDays: Number.isFinite(days) && days > 0 && days <= 365 ? Math.round(days) : null,
-    followupDueAt: typeof f.followup_due_at === 'string' && Number.isFinite(Date.parse(f.followup_due_at)) ? f.followup_due_at : null,
+    followupDueAt: typeof f.followup_due_at === 'string' && /T.*(?:Z|[+-]\d\d:\d\d)$/.test(f.followup_due_at) && Number.isFinite(Date.parse(f.followup_due_at)) ? f.followup_due_at : null,
   };
 }
 

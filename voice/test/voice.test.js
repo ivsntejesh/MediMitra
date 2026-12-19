@@ -535,3 +535,55 @@ test('BRIEF_DOCTOR_AFTER_INTAKE=off keeps doctor calls to bookings and emergenci
   await new Promise(res => setImmediate(res));
   assert.equal(briefingCalls(f).length, 0);
 });
+
+test('restart and memory outage retry the confirmed note without calling again', async t => {
+  const fs = require('node:fs');
+  const dir = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'doctor-call-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const env = { ...debriefEnv, DEBRIEF_STATE_FILE: dir + '/calls.json' };
+  const f = fakes();
+  let offline = true;
+  const writes = [];
+  const fetcher = async (url, options) => {
+    if (url !== MEMORY + '/v1/doctor-notes') return f.fetcher(url, options);
+    writes.push(JSON.parse(options.body));
+    return offline ? json(503, {error:'unavailable'}) : json(200, {ok:true});
+  };
+  const run = () => start(t, { env, fetcher, memory: Promise.resolve(null) });
+  const first = await run();
+  await first.send('POST', '/debriefs', visit);
+  f.executions.set('exec-1', completed({ Debrief: {
+    instructions: {subjective:'Confirmed plan.'}, doctor_confirmed:{objective:'Yes'}
+  }}));
+  const waiting = (await first.send('GET', '/debriefs/b1')).data;
+  assert.equal(waiting.status, 'saving');
+  assert.equal(waiting.instructions, undefined);
+  offline = false;
+  const next = await run();
+  assert.equal((await next.send('POST', '/debriefs', visit)).data.status, 'queued');
+  assert.equal((await next.send('POST', '/debriefs', {...visit,patientId:'someone-else'})).status,409);
+  const done = (await next.send('GET', '/debriefs/b1')).data;
+  assert.equal(done.status, 'complete');
+  assert.equal(done.instructions, 'Confirmed plan.');
+  assert.equal(writes.length,2);
+  assert.deepEqual(writes[0],writes[1]);
+  assert.equal(f.calls.filter(c => c.url === BOLNA + '/call').length, 1);
+});
+
+test('unknown doctor dial outcome and voicemail never send instructions or redial', async t => {
+  const f = fakes();
+  const m = withMemory(f);
+  const {send} = await start(t, {env:debriefEnv,fetcher:m.fetcher,memory:Promise.resolve(null)});
+  f.state.unreachable = true;
+  assert.equal((await send('POST','/debriefs',visit)).data.error,'debrief_status_unknown');
+  f.state.unreachable = false;
+  assert.equal((await send('POST','/debriefs',visit)).data.error,'debrief_status_unknown');
+  assert.equal((await send('GET','/debriefs/b1')).data.status,'failed');
+  await send('POST','/debriefs',{...visit,bookingId:'b2'});
+  f.executions.set('exec-2',{status:'completed',answered_by_voice_mail:true});
+  const result=(await send('GET','/debriefs/b2')).data;
+  assert.equal(result.status,'failed');
+  assert.equal(result.instructions,undefined);
+  assert.equal(m.posts.length,0);
+  assert.equal(f.calls.filter(c=>c.url===BOLNA+'/call').length,2);
+});

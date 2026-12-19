@@ -90,3 +90,10 @@ dialog label{font-size:13px;font-weight:650;display:grid;gap:5px}
 @media(max-width:1050px){.sidebar{width:190px}.workspace{grid-template-columns:1fr 1fr}.content{padding:28px 22px}.metric{padding:14px;gap:9px}}
 @media(max-width:800px){body{display:block}.sidebar{position:static;width:100%;height:auto;min-height:0;padding:14px 18px;flex-direction:row;align-items:center;justify-content:space-between;gap:12px}.brand{padding:0;font-size:19px}.brandmark{width:33px;height:33px}.brand small,.nav-label,.side-bottom{display:none}nav{display:flex}.nav{font-size:12px;padding:8px}.nav svg{width:15px;height:15px}.topbar{height:51px}.workspace{grid-template-columns:1fr}.panel{min-height:0}.detail-panel .empty{min-height:180px}}
 @media(max-width:520px){.sidebar{flex-wrap:wrap}.metrics{gap:7px}.metric{display:block;padding:10px}.metric-icon{width:30px;height:30px;border-radius:9px;margin-bottom:6px}.metric-icon svg{width:17px;height:17px}.metric span{font-size:11px}.metric strong{font-size:21px}.intro{display:block}.date-pill{display:inline-flex;margin-top:12px}.content{padding:20px 14px}.filters{padding:0 12px 12px}.detail-panel{padding:17px}.crumb{font-size:12px}}
+
+.visit-calls{margin-top:18px;padding:16px;border:1px solid var(--line);border-radius:12px}
+.visit-calls p{margin:6px 0;line-height:1.5}
+.visit-calls .feedback:not(:empty){margin-top:10px}
+.visit-calls button:disabled{opacity:.55;cursor:wait}
+.visit-calls .note-actions{margin-top:14px}
+.detail-panel .muted{overflow-wrap:anywhere}

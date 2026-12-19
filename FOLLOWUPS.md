@@ -1,39 +1,73 @@
 # Consultation reports and follow-ups
 
-The voice briefing can call a doctor before a visit. After the visit, configure a
-separate Bolna agent to ask the doctor for the consultation summary, prescribed
-medications with exact instructions, next steps and follow-up date. Ask the
-doctor to confirm the captured report and date before ending the call. The
-system records the doctor's instructions and schedules the patient check-in.
+## From the booking to the doctor’s call
 
-## Built-in flow (Bolna agents)
+Start with `VOICE_MODE=mock node start-demo.js`. Create an appointment in the
+patient portal or use **Create sample visit** in the [doctor workspace](http://127.0.0.1:3002/doctor).
+The clinic displays the booking summary immediately. Matched bookings use the
+patient-confirmed Telegram summary or the intake report from the same encounter.
+Missing summaries block the call. The spoken brief is limited to 1,000 characters.
 
-1. **Doctor Debrief** (`BOLNA_DEBRIEF_AGENT_ID`, "MediMitra - Doctor Debrief
-   (Post-Visit)"). Clinic posts `POST /debriefs` to voice
-   `DEBRIEF_AFTER_MINUTES` (default 30) after the visit starts, or when the
-   doctor taps "Call me now to record my advice" on the dashboard. Voice
-   calls the test doctor with `{booking_id, patient_name, patient_language,
-   brief}`; the patient name is the Telegram first name.
-2. Voice polls the call. Extractions `instructions`, `doctor confirmed` and
-   `followup in days` (created by `voice/scripts/setup-extractions.js`).
-   Without a confirmed read-back the debrief is `needs_review` and nothing
-   reaches the patient. A confirmed one is saved with `DOCTOR_MEMORY_TOKEN`
-   as a follow-up job due at 10:00 IST that many days after the visit, or as
-   a doctor note when no date was given.
-3. **Telegram** polls `GET /debriefs/:bookingId` from the visit time for two
-   days and sends the patient the confirmed instructions and follow-up date.
-4. **Patient Follow-up** (`BOLNA_FOLLOWUP_AGENT_ID`, "MediMitra - Patient
-   Follow-up (Doctor's Instructions)"). The worker (`FOLLOWUPS_ENABLED=1`)
-   calls when the job is due, with `patient_name`, `doctor_name`,
-   `booking_id`, `concern` and `instructions`, the variables its prompt uses.
-   Without `FOLLOWUP_RECIPIENTS_FILE`, live mode calls only
-   `TEST_PATIENT_PHONE`. Extractions `understood instructions`, `warning
-   signs reported`, `warning details` and `patient questions` are saved on
-   the same encounter; warning signs are marked CLINICIAN REVIEW NEEDED.
+| Action | Command from the repository root |
+|---|---|
+| Request the pre-visit briefing early | `node doctor-call.js --brief BOOKING_ID` |
+| Finish the visit and call the doctor now | `node doctor-call.js BOOKING_ID` |
+| Read post-visit status without dialing | `node doctor-call.js --status BOOKING_ID` |
 
-`start-demo.js` sets `DOCTOR_MEMORY_TOKEN` and `FOLLOWUPS_ENABLED`. Debriefs
-and in-flight follow-up calls live in voice's memory unless
-`DEBRIEF_STATE_FILE` is set; Telegram's watches stop when `web` restarts.
+Omit the ID when there is just one authorized visit. With more than one visit,
+copy the booking ID from **Visit details**. Use the same `CLINIC_PORT` as the
+launcher. The command uses the local demo credential only in a demo workspace.
+For other deployments export `DOCTOR_MEMORY_TOKEN` for the authorized clinician.
+
+The automatic briefing runs 10 minutes before the scheduled start. The
+automatic debrief uses the scheduled end, estimated as the start plus
+`DEBRIEF_AFTER_MINUTES` (30 by default, set in the shell or `clinic/.env`).
+The timer cannot detect an overrun, cancellation or no-show on an external
+calendar. Use the command or **Finish visit and call me** to signal an early
+finish. The clinic checks matched bookings every 30 seconds. Keep services
+running. A restored visit can catch up a missed debrief within an hour.
+After that, use the command. Repeated requests for a queued call reuse its
+booking ID and never intentionally redial it.
+
+## Bolna configuration
+
+Use only consenting test numbers and synthetic appointments. All doctors in
+the demo share `TEST_DOCTOR_PHONE`. Set `BOLNA_API_KEY`, `BOLNA_INTAKE_AGENT_ID`,
+`BOLNA_BRIEFING_AGENT_ID`, `BOLNA_DEBRIEF_AGENT_ID`, `TEST_PATIENT_PHONE` and
+`TEST_DOCTOR_PHONE` in the private `voice/.env`. Check the configured numbers,
+then start `VOICE_MODE=live node start-demo.js` **before** booking. Live mode
+can use Bolna credit. The launcher separates mock and live state by default.
+
+1. The Briefing agent receives `booking_id` and `brief`. The Doctor Debrief
+   agent receives the same context plus `patient_name` and `patient_language`.
+   Its prompt should check privacy, identify the case, ask what the doctor
+   advised, collect next steps and the follow-up interval, then read them back.
+2. Voice polls Bolna for `instructions`, `doctor confirmed` and `followup in days`.
+   Verify the fields with `voice/scripts/setup-extractions.js` before testing.
+   Voicemail, missing confirmation, empty instructions and uncertain dispatch
+   require review. Check the booking and Bolna history before further action.
+3. Confirmed instructions are saved on that encounter. A follow-up interval
+   schedules a job at 10 am IST that many days after the visit. Without a date
+   the system saves just the doctor note. A temporary save failure stays in
+   `saving` and retries the same write. The workspace shows the saved outcome.
+4. For a Telegram booking, the bot watches for the confirmed instructions
+   until two days after the visit. Restarting web stops its in-memory watches.
+   Optional patient calls require `FOLLOWUPS_ENABLED=1` and
+   `BOLNA_FOLLOWUP_AGENT_ID`. The worker records the patient's reply and flags
+   warning signs on the same encounter. With no `FOLLOWUP_RECIPIENTS_FILE`,
+   it uses only the consenting `TEST_PATIENT_PHONE`.
+
+The launcher supplies a private `DOCTOR_CALL_SECRET` shared between services.
+For separate services, set the same secret in clinic, voice and the Telegram
+watcher. Configure the clinic and voice service with a scoped
+`DOCTOR_MEMORY_TOKEN`, `MEMORY_URL`, `MEMORY_TOKEN` and `MEMORY_PATIENT_ID`.
+Use separate private files per mode for `CLINIC_VISITS_FILE` in clinic and
+`DEBRIEF_STATE_FILE` and `BRIEFING_STATE_FILE` in voice. These files contain
+sensitive data. Run one instance of each service on loopback. Demo credentials
+are publicly known and unsuitable for real patient data.
+
+To rehearse without real calls, run `node memory/integration-check.js` and
+`node voice/scripts/demo-flow.js`. Both force mock voice and isolated records.
 
 ## Integration (external webhook)
 
@@ -87,5 +121,5 @@ claim once. Replay the callback and verify the same job is returned. Check
 that an unconfirmed report and an unlinked execution fail. Test Tamil, Telugu,
 Hindi and English with the configured speech providers. Confirm the follow-up
 response is saved to the same encounter through the intake update endpoint.
-The current worker queues calls; a follow-up completion webhook and automatic
-response persistence still require integration.
+Voice polls in-flight patient calls while running. Those patient call watches
+are in memory and are lost on restart.

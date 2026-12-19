@@ -1,5 +1,5 @@
 import express from 'express'
-import { clinic } from './clinic.js'
+import { calendar, clinic } from './clinic.js'
 import { googleCalendar, googleSlots } from './google-calendar.js'
 import { calCom } from './cal-com.js'
 import { connectCalendarMcp } from './calendar-client.js'
@@ -16,6 +16,16 @@ if(process.env.CALENDAR_MODE==='google') {
   const {callTool}=await connectCalendarMcp()
   calendarBackend=googleCalendar({calendarIds,callTool})
   slots=googleSlots(Date.now())
+}
+// Extra synthetic appointments for the languages offered by the intake UI.
+// The calendar adapters keep their own verified doctor and slot lists.
+if(!calendarBackend && process.env.MEMORY_TOKEN==='demo-intake-token') {
+  const now=Date.now()
+  slots=calendar(now)
+  for(const [i,language] of ['hi','ta','te'].entries()) {
+    slots.push({slotId:'demo-'+language,doctor:'Dr '+['C','D','E'][i],language,
+      startsAt:new Date(Math.ceil(now/60000)*60000+(45+30*i)*60000).toISOString()})
+  }
 }
 app.use(clinic({calendarBackend,slots}))
 const port=Number(process.env.CLINIC_PORT??3002)

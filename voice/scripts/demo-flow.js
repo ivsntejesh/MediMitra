@@ -6,11 +6,14 @@
 //   node voice/scripts/demo-flow.js
 const { spawn } = require('node:child_process');
 const path = require('node:path');
+const fs = require('node:fs');
+const work = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'medimitra-flow-'));
 
 const ports = { WEB_PORT: '3200', VOICE_PORT: '3201', CLINIC_PORT: '3202', MEMORY_PORT: '3203' };
 const web = 'http://127.0.0.1:' + ports.WEB_PORT;
 const voice = 'http://127.0.0.1:' + ports.VOICE_PORT;
 const clinic = 'http://127.0.0.1:' + ports.CLINIC_PORT;
+const DOCTOR = { Authorization: 'Bearer demo-doctor-token' };
 const TOOLS = { Authorization: 'Bearer demo-voice-tools-secret' };
 const results = [];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -38,7 +41,10 @@ async function pollIntake(id, ms = 8000) {
 }
 
 (async () => {
-  const demo = spawn(process.execPath, ['start-demo.js'], { cwd: path.join(__dirname, '../..'), env: { ...process.env, ...ports, VOICE_MODE: 'mock' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const env = { ...process.env, ...ports, VOICE_MODE: 'mock', CALENDAR_MODE: 'seeded', MEDIMITRA_NO_DOTENV: '1',
+    TELEGRAM_BOT_TOKEN: '', CAL_API_KEY: '', MEMORY_DB: ':memory:', CLINIC_VISITS_FILE: path.join(work,'visits.json'),
+    DEBRIEF_STATE_FILE: path.join(work,'debriefs.json'), BRIEFING_STATE_FILE: path.join(work,'briefings.json') };
+  const demo = spawn(process.execPath, ['start-demo.js'], { cwd: path.join(__dirname, '../..'), env, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = ''; demo.stdout.on('data', d => log += d); demo.stderr.on('data', d => log += d);
   try {
     for (let i = 0; i < 60; i++) {
@@ -46,6 +52,8 @@ async function pollIntake(id, ms = 8000) {
       if (ok.every(Boolean)) break;
       await sleep(500);
     }
+    const health = await http('GET', voice + '/health');
+    if (health.data.mode !== 'mock' || demo.exitCode !== null) throw Error('Mock stack unavailable. Check the rehearsal ports.');
     const run = Date.now().toString(36);
     const patient = 'web-test' + run;
 
@@ -100,19 +108,30 @@ async function pollIntake(id, ms = 8000) {
     await step('Doctor dashboard lists the booking', async () => {
       const page = await http('GET', clinic + '/doctor');
       expect(page.status === 200, 'dashboard ' + page.status);
-      const r = await http('GET', clinic + '/bookings');
+      const r = await http('POST', clinic + '/workspace/legacy', {}, DOCTOR);
       expect(r.data.bookings?.some(b => b.bookingId === bookingId), 'booking missing');
     });
     await step('Brief now sends doctor briefing to B', async () => {
-      const r = await http('POST', clinic + '/bookings/' + bookingId + '/brief');
+      const r = await http('POST', clinic + '/bookings/' + bookingId + '/brief', {}, DOCTOR);
       expect(r.status === 200 && ['simulated', 'queued'].includes(r.data.status), r.status + ' ' + JSON.stringify(r.data));
       return r.data.status;
     });
     await step('Second Brief now does not call again', async () => {
-      const r = await http('POST', clinic + '/bookings/' + bookingId + '/brief');
+      const r = await http('POST', clinic + '/bookings/' + bookingId + '/brief', {}, DOCTOR);
       expect(r.status === 200, r.status + ' ' + JSON.stringify(r.data));
       const calls = (log.match(new RegExp('simulated briefing ' + bookingId, 'g')) || []).length;
       expect(calls === 1, 'briefing logged ' + calls + ' times');
+    });
+
+    await step('Recorded doctor callback saves a single visit outcome', async () => {
+      const { doctorCall } = require('../../doctor-call');
+      const outcome = await doctorCall([bookingId], ports, () => {});
+      expect(outcome.status === 'complete', 'outcome ' + outcome.status);
+      const again = await http('POST', clinic + '/bookings/' + bookingId + '/debrief', {}, DOCTOR);
+      expect(again.data.existing, 'duplicate was not recognized');
+      const history = await http('POST', clinic + '/bookings/' + bookingId + '/context', {}, DOCTOR);
+      const notes = history.data.entries.filter(e => e.kind === 'doctor_note' && e.encounterId === i1 && e.text === outcome.instructions);
+      expect(notes.length === 1, 'saved ' + notes.length + ' notes');
     });
 
     // Booking made by the agent during the call (Bolna custom functions -> B -> C).
@@ -160,6 +179,7 @@ async function pollIntake(id, ms = 8000) {
     });
   } finally {
     demo.kill();
+    fs.rmSync(work,{recursive:true,force:true});
   }
   const width = Math.max(...results.map(r => r[1].length));
   for (const [s, n, note] of results) console.log(`${s}  ${n.padEnd(width)}  ${note}`);

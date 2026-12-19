@@ -1,3 +1,4 @@
+import {doctorCall} from '../doctor-call.js'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:net'
@@ -40,6 +41,8 @@ try {
   const voice='http://127.0.0.1:'+voicePort,clinic='http://127.0.0.1:'+clinicPort,web='http://127.0.0.1:'+webPort
   const env={...process.env,MEMORY_URL:mem,MEMORY_PATIENT_ID:'demo-patient',VOICE_URL:voice,CLINIC_URL:clinic,
     MEDIMITRA_NO_DOTENV:'1',TELEGRAM_BOT_TOKEN:'',SARVAM_API_KEY:'',FIXTURES:'none',VOICE_MODE:'mock',CAL_API_KEY:'',CAL_CALLBACK_EVENT_ID:'',
+    DOCTOR_MEMORY_TOKEN:'demo-doctor-token',DOCTOR_CALL_SECRET:'test-internal',DEBRIEF_STATE_FILE:join(dir,'debriefs.json'),
+    CLINIC_VISITS_FILE:join(dir,'visits.json'),BRIEFING_STATE_FILE:join(dir,'briefings.json'),
     VOICE_CALLBACK_SECRET:'test-callback',VOICE_TOOLS_SECRET:'test-tools',ALLOW_DEMO_PATIENT_FALLBACK:'1',CALENDAR_MODE:'seed'}
   for(const [folder,extra] of [['voice',{PORT:String(voicePort),MEMORY_TOKEN:'demo-voice-token'}],
     ['clinic',{CLINIC_PORT:String(clinicPort),MEMORY_TOKEN:'demo-intake-token'}],
@@ -87,7 +90,39 @@ try {
   assert.equal(webBooking.patientId,'web-0123456789')
   const webDashboard=await request(web,'/clinic/matched-bookings/list',{patientId:'web-0123456789'},'demo-doctor-token')
   assert.equal(webDashboard.bookings[0].bookingId,webBooking.bookingId)
-  console.log('Cross-channel integration passed')
+  const cmd=(...args)=>doctorCall(args,{CLINIC_PORT:clinicPort},()=>{})
+  const doctor='demo-doctor-token'
+  const path='/matched-bookings/'+webBooking.bookingId
+  assert.equal(webDashboard.bookings[0].summary,'Separate report')
+  await assert.rejects(cmd(),/Multiple visits/)
+  await assert.rejects(cmd(reservation.bookingId),/summary_missing/)
+  const forbidden=await fetch(clinic+path+'/debrief',{method:'POST',headers:{Authorization:'Bearer demo-voice-token'}})
+  assert.equal(forbidden.status,403)
+  assert.equal((await fetch(web+'/voice/debriefs',{method:'POST'})).status,401)
+  assert.equal((await fetch(web+'/voice/debriefs/'+booking.bookingId)).status,401)
+  await request(mem,'/v1/updates',{patientId:webBooking.patientId,encounterId:'other',text:'Unrelated',requestKey:'other'},'demo-voice-token')
+  const corrected='Corrected at intake'
+  await request(mem,'/v1/updates',{patientId:webBooking.patientId,encounterId:webBooking.intakeId,
+    text:'Patient-confirmed summary: '+corrected,requestKey:'tg-confirm'},'demo-telegram-token')
+  const updated=await request(clinic,'/matched-bookings/list',{},doctor)
+  assert.equal(updated.bookings.find(b=>b.bookingId===webBooking.bookingId).summary,corrected)
+  assert.equal((await cmd('--brief',webBooking.bookingId)).status,'simulated')
+  assert.equal((await cmd('--status',booking.bookingId)).status,'scheduled')
+  const [standard,matchedCall,replayCall]=await Promise.all([cmd(booking.bookingId),cmd(webBooking.bookingId),
+    request(web,'/clinic'+path+'/debrief',{},doctor)])
+  assert.equal(replayCall.status,'simulated')
+  for(const result of [standard,matchedCall]){
+    assert.equal(result.status,'complete')
+    assert.equal(result.followup.status,'scheduled')
+    assert.match(result.instructions,/^Simulated debrief/)
+  }
+  assert.equal((await cmd('--status',booking.bookingId)).followup.id,standard.followup.id)
+  assert.equal((await cmd(webBooking.bookingId)).followup.id,matchedCall.followup.id)
+  const notes=await request(clinic,path+'/context',{},doctor)
+  assert.equal(notes.entries.filter(e=>e.kind==='doctor_note' && e.encounterId===webBooking.intakeId && e.text===matchedCall.instructions).length,1)
+  const legacy=await request(clinic,'/bookings/'+booking.bookingId+'/context',{},doctor)
+  assert.equal(legacy.entries.filter(e=>e.kind==='doctor_note' && e.encounterId===booking.intakeId && e.text===standard.instructions).length,1)
+  console.log('Cross-channel integration and doctor callbacks passed')
 } finally {
   await Promise.all(children.map(c=>new Promise(r=>{if(c.exitCode!==null) return r();c.once('exit',r);c.kill()})))
   await new Promise(r=>memory.server.close(r));memory.close()

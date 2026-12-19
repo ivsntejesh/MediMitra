@@ -11,8 +11,11 @@ intake for the same ID. Briefings deduplicate by booking ID.
 
 `VOICE_MODE=live` places real calls through Bolna, only to `TEST_PATIENT_PHONE`
 and `TEST_DOCTOR_PHONE`. Copy `.env.example` to `.env` and fill in the Bolna
-API key, both agent IDs and the two consenting test numbers. The service
-refuses to start in live mode if any of them is missing.
+API key, the intake and briefing agent IDs and the two consenting test numbers.
+For separate live services set the same `DOCTOR_CALL_SECRET` in clinic, voice and
+the Telegram watcher. The integrated launcher supplies this automatically.
+Set `BOLNA_DEBRIEF_AGENT_ID` for the [post-visit doctor callback](../FOLLOWUPS.md).
+The CLI, dashboard and scheduled timer use the same booking ID.
 
 | Route | Live behaviour |
 |-------|----------------|

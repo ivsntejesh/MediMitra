@@ -1,5 +1,30 @@
 # MediMitra
 
+## Doctor callback
+
+Start the four local services with `VOICE_MODE=mock node start-demo.js` using Node 22.13+.
+Open [the doctor workspace](http://127.0.0.1:3002/doctor), then create a sample
+visit or select a booked appointment. Each visit shows the patient summary and
+the scheduled briefing and debrief times. In another terminal in the same checkout, run
+
+```sh
+node doctor-call.js
+```
+
+When multiple visits are visible, use `node doctor-call.js BOOKING_ID` with
+the ID from **Visit details**. This marks the visit finished for calling purposes
+and asks the **doctor** for the visit outcome. The dashboard button **Finish
+visit and call me** does the same thing. Use `node doctor-call.js --brief BOOKING_ID`
+to hear the patient summary first or `node doctor-call.js --status BOOKING_ID` to
+check the outcome without calling.
+
+With [live Bolna settings](FOLLOWUPS.md), start with `VOICE_MODE=live node start-demo.js`
+before booking a synthetic visit. This places real calls to the configured test
+numbers. Voice uses `TEST_DOCTOR_PHONE` for both doctor calls. By default the
+clinic briefs the doctor 10 minutes before the start and calls for the outcome
+30 minutes after the start. An early finish suppresses later reminders for that
+visit. The doctor must confirm the read-back before instructions are shared.
+
 See [Doctor discovery prototype and architecture](DOCTOR_DISCOVERY.md) for the optional Apify integration, setup and team handoff.
 
 ## Doctor matching

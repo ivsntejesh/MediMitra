@@ -65,6 +65,14 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
   }
   const app = express();
   app.use(express.json({ limit: '16kb' }));
+  // Only the clinic may start these calls. The authenticated clinic and
+  // booking-specific Telegram watcher can read the confirmed debrief.
+  app.use((req,res,next)=>{
+    const guarded=req.path.match(/^\/debriefs(?:\/|$)/i) || (req.method==='POST' && /^\/briefings\/?$/i.test(req.path))
+    if(guarded && env.DOCTOR_CALL_SECRET && !sameSecret(req.headers.authorization,'Bearer '+env.DOCTOR_CALL_SECRET))
+      return res.status(401).json({error:'unauthorized'})
+    next()
+  })
   // Post-visit: Doctor Debrief call -> confirmed instructions -> follow-up job
   // -> Patient Follow-up call (worker), using the debrief's names and context.
   app.locals.debriefs = require('./debrief').debriefs(app,{env,live,bolna,fetcher,now,log,mockDelayMs});
@@ -416,6 +424,8 @@ module.exports = { createApp };
 
 if (require.main === module) {
   const app = createApp();
+  if (process.env.VOICE_MODE==='live' && !process.env.DOCTOR_CALL_SECRET)
+    throw Error('Set DOCTOR_CALL_SECRET on clinic, voice and the Telegram watcher before running live')
   app.locals.callbacks.start();
   app.locals.debriefs.start();
   app.locals.followups.start();

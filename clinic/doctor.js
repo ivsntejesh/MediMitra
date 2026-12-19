@@ -35,7 +35,7 @@ function renderList(){
   if(!shown.length){
     empty(list,'calendar',state.token?'No appointments found':'Workspace is locked',
       state.token?'Appointments appear here when a booking is confirmed. Try another filter if needed.':'Open workspace access to view your appointments.')
-    if(state.demo && state.patientId==='demo-patient' && !state.visits.length){
+    if(state.demo && (!state.patientId || state.patientId==='demo-patient') && !state.visits.length){
       const button=el('button','primary','Create sample visit')
       const feedback=el('p','error');feedback.setAttribute('role','status')
       list.querySelector('.empty').append(button,feedback)
@@ -61,6 +61,71 @@ function renderList(){
     list.append(button)
   }
 }
+function visitCalls(panel,v,path,refreshHistory) {
+  const box=el('div','visit-calls')
+  const brief=el('button','secondary','Hear patient summary')
+  const debrief=el('button','primary','Finish visit and call me')
+  const before=el('p','muted'),after=el('p','muted'),outcome=el('div','history-entry')
+  const messages=el('div','feedback')
+  const actions=el('div','note-actions')
+  brief.disabled=debrief.disabled=true
+  outcome.hidden=true
+  actions.append(brief,debrief)
+  box.append(el('div','section-title','Doctor calls'),before,after,outcome,actions,messages)
+  panel.append(box)
+  let timer,busy=false,completed=false
+  const scheduled=r=>date(r.dueAt)+' at '+time(r.dueAt)
+  async function check(action) {
+    if(busy || !box.isConnected) return
+    busy=true
+    clearTimeout(timer)
+    try {
+      if(action) {
+        brief.disabled=debrief.disabled=true
+        messages.textContent='Requesting call…'
+        const r=await post(path+'/'+action)
+        messages.textContent=r.status==='simulated'?'Simulated call. No phone will ring.':'Doctor call queued.'
+      }
+      const [b,d]=await Promise.all([post(path+'/briefing-result'),post(path+'/debrief-result')])
+      if(!box.isConnected) return
+      const finished=!['scheduled','failed'].includes(d.status) || d.error
+      brief.hidden=Boolean(finished) || !['scheduled','failed'].includes(b.status) || !!b.error
+      debrief.hidden=Boolean(finished)
+      actions.hidden=brief.hidden && debrief.hidden
+      brief.disabled=debrief.disabled=!v.summary
+      if(!v.summary) messages.textContent='Waiting for an intake summary for this visit.'
+      before.hidden=Boolean(finished) && b.status==='scheduled'
+      before.textContent='Briefing · '+(b.status==='scheduled'?scheduled(b):
+        b.delivered===true?'Delivered':b.delivered===false?'Delivery unconfirmed':b.status)
+      if(b.doctorRequests) before.append(el('p','',b.doctorRequests))
+      const labels={pending:'Waiting for the doctor to confirm',dispatching:'Calling the doctor…',
+        saving:'Saving the confirmed outcome…',needs_review:'Review required. No instructions shared.',
+        unknown:'Call status unknown. Check Bolna before retrying.',failed:'Call failed. Check the call record.',
+        complete:'Confirmed and saved'}
+      after.textContent='Post-visit · '+(d.status==='scheduled'?scheduled(d):labels[d.status]||d.status)
+      if(d.status==='complete') {
+        outcome.hidden=false
+        outcome.textContent=d.instructions
+        if(d.followup?.status==='scheduled')
+          outcome.append(el('p','muted','Follow-up scheduled for '+date(d.followup.dueAt)+' at '+time(d.followup.dueAt)))
+        messages.textContent=''
+        if(!completed) refreshHistory()
+        completed=true
+        return
+      }
+      if(d.error) messages.textContent=d.error.replaceAll('_',' ')
+      if(['needs_review','unknown'].includes(d.status) || (d.status==='failed' && d.error)) return
+      timer=setTimeout(()=>check(),b.status==='pending' || d.status!=='scheduled'?5000:15000)
+    } catch(err) {
+      messages.textContent=err.message==='debrief_not_configured'?'Configure the Doctor Debrief agent in voice/.env.':
+        err.message==='summary_missing'?'No summary for this visit yet.':'Unable to check the call. '+err.message.replaceAll('_',' ')
+      timer=setTimeout(()=>check(),10000)
+    } finally {busy=false}
+  }
+  brief.onclick=()=>check('brief')
+  debrief.onclick=()=>check('debrief')
+  check()
+}
 function renderDetail(v){
   const panel=$('detail');panel.replaceChildren()
   if(!v){empty(panel,'file','Select an appointment','Choose a visit to review its history and record a consultation note.');return}
@@ -71,32 +136,23 @@ function renderDetail(v){
   panel.append(el('div','section-title','Visit details'),el('p','muted','Intake '+v.intakeId+' · Booking '+v.bookingId))
   if(v.summary)panel.append(el('div','history-entry',v.summary))
   if(v.unknowns?.length)panel.append(el('p','muted','To clarify: '+v.unknowns.join(', ')))
-  if(v.kind!=='matched'){
-    const briefing=el('div','muted','Checking doctor briefing…')
-    panel.append(el('div','section-title','Doctor briefing'),briefing)
-    const refreshBriefing=async()=>{
-      try{
-        const result=await post('bookings/'+v.bookingId+'/briefing-result')
-        briefing.textContent='Status: '+result.status+(result.delivered===true?' · Delivered':result.delivered===false?' · Delivery unconfirmed':'')
-        if(result.doctorRequests) briefing.append(el('p','',typeof result.doctorRequests==='string'?result.doctorRequests:JSON.stringify(result.doctorRequests)))
-        if(result.status==='pending' && briefing.isConnected) setTimeout(refreshBriefing,5000)
-      }catch{briefing.textContent='Briefing result unavailable. Refresh to retry.'}
-    }
-    refreshBriefing()
-  }
-  panel.append(el('div','divider'),el('div','section-title','Shared patient history'))
-  const history=el('div');panel.append(history)
-  history.append(el('p','muted','Loading history…'))
   const path=v.kind==='matched'?'matched-bookings/'+v.bookingId:'bookings/'+v.bookingId
-  post(path+'/context').then(data=>{
-    history.replaceChildren()
-    if(!data.entries.length)history.append(el('p','muted','No shared history yet.'))
-    for(const entry of data.entries){
-      const item=el('div','history-entry')
-      item.append(el('small','',entry.source+' · '+date(entry.createdAt)),document.createTextNode(entry.text))
-      history.append(item)
-    }
-  }).catch(()=>history.replaceChildren(el('p','error','History unavailable or access denied.')))
+  const history=el('div')
+  visitCalls(panel,v,path,refreshHistory)
+  panel.append(el('div','divider'),el('div','section-title','Shared patient history'),history)
+  history.append(el('p','muted','Loading history…'))
+  function refreshHistory() {
+    return post(path+'/context').then(data=>{
+      history.replaceChildren()
+      if(!data.entries.length)history.append(el('p','muted','No shared history yet.'))
+      for(const entry of data.entries){
+        const item=el('div','history-entry')
+        item.append(el('small','',entry.source+' · '+date(entry.createdAt)),document.createTextNode(entry.text))
+        history.append(item)
+      }
+    }).catch(()=>history.replaceChildren(el('p','error','History unavailable or access denied.')))
+  }
+  refreshHistory()
   panel.append(el('div','divider'),el('div','section-title','Consultation note'))
   const form=el('form'),note=el('textarea');note.required=true;note.maxLength=1000
   note.placeholder='Record your consultation notes…';note.setAttribute('aria-label','Consultation note')
@@ -110,10 +166,7 @@ function renderDetail(v){
     try{
       await post(path+'/notes',{text:note.value,requestKey:draft.key})
       draft.text='';draft.key=crypto.randomUUID();note.value='';feedback.textContent='Note saved.'
-      const data=await post(path+'/context');history.replaceChildren()
-      for(const entry of data.entries){
-        const item=el('div','history-entry');item.append(el('small','',entry.source+' · '+date(entry.createdAt)),document.createTextNode(entry.text));history.append(item)
-      }
+      await refreshHistory()
     }catch{feedback.textContent='Could not save or refresh. Check access and retry.'}
     finally{save.disabled=false}
   }
@@ -143,17 +196,6 @@ function renderDetail(v){
       finally {submit.disabled=false}
     }
   }
-  if(v.kind==='legacy' && ['scheduled','failed'].includes(v.state)){
-    panel.append(el('div','divider'))
-    const brief=el('button','secondary','Send voice briefing');brief.type='button';panel.append(brief)
-    const status=el('p','feedback');panel.append(status)
-    brief.onclick=async()=>{brief.disabled=true;try{const data=await post(path+'/brief');status.textContent='Briefing '+data.status;await reload(false)}catch{status.textContent='Voice service unavailable.'}finally{brief.disabled=false}}
-  }
-  if(v.kind==='legacy' && (!v.debriefState || v.debriefState==='failed')){
-    const debrief=el('button','secondary','Call me now to record my advice');debrief.type='button';panel.append(debrief)
-    const status=el('p','feedback');panel.append(status)
-    debrief.onclick=async()=>{debrief.disabled=true;try{const data=await post(path+'/debrief');status.textContent='Post-visit debrief call '+data.status+'. The patient gets your confirmed instructions on Telegram and a follow-up call.';await reload(false)}catch{status.textContent='Voice service unavailable.'}finally{debrief.disabled=false}}
-  }
 }
 async function fetchWorkspace(token,patientId){
   const [matched,legacy]=await Promise.all([post('matched-bookings/list',{patientId:patientId||undefined},token),post('workspace/legacy',{patientId:patientId||undefined},token)])
@@ -167,7 +209,10 @@ async function reload(showError=true){
   try{
     const visits=await fetchWorkspace(state.token,state.patientId)
     if(generation!==state.load)return
+    const prior=state.visits.find(v=>v.key===state.selected)
     state.visits=visits
+    const selected=visits.find(v=>v.key===state.selected)
+    if(selected && prior?.summary!==selected.summary) renderDetail(selected)
     if(!visits.some(v=>v.key===state.selected)){
       state.selected=visits[0]?.key??null;renderDetail(visits[0])
     }

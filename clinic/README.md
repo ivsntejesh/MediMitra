@@ -1,17 +1,24 @@
 # MediMitra clinic (C)
 
-Synthetic demo only. Run Node 20+, npm install, npm test and npm start here.
-Visit http://127.0.0.1:3002/doctor or /clinic/doctor through A's prefix-stripping proxy.
-Restart to clear all bookings and seed two appointments 30 and 90 minutes ahead,
-each available in English or Kannada. A booking reserves the slot in both languages.
-Seeded reservations are process-local. Do not expose the dashboard or use real patient data.
+Synthetic demo only. For the full doctor workspace start `node start-demo.js`
+from the repository root with Node 22.13+ and open http://127.0.0.1:3002/doctor.
+See [doctor callbacks](../FOLLOWUPS.md) for automatic calls, the finish command
+and private service configuration. The launcher preserves appointments and
+call state across restarts. Its seeded calendar includes synthetic slots for
+English, Kannada, Hindi, Tamil and Telugu.
+
+The standalone clinic without memory seeds two English/Kannada appointments
+30 and 90 minutes ahead. These reservations are process-local unless
+`CLINIC_VISITS_FILE` is set.
 
     curl 'http://127.0.0.1:3002/slots?language=en'
     curl -H 'Content-Type: application/json' -d '{"intakeId":"i1","slotId":"s1","language":"en","summary":"Right knee pain since Saturday, worse on stairs.","unknowns":["Medicines"]}' http://127.0.0.1:3002/bookings
 
 Replay returns 200. Change intakeId to i2 to see 409. GET /health checks readiness.
-The dashboard polls GET /bookings. Brief now and the ten-minute timer use the same
-guard. B must deduplicate POST /briefings by bookingId across uncertain failures.
+With memory enabled use authenticated POST /workspace/legacy and
+POST /matched-bookings/list to list visits. Both booking types accept a doctor
+bearer token for POST /{bookings or matched-bookings}/{id}/{action}, where
+action is brief, briefing-result, debrief or debrief-result.
 Set VOICE_URL in the shell to override http://127.0.0.1:3001. Use B's mock mode
 for rehearsal. A failed attempt requires manual retry. Queued does not mean delivered.
 Run HTTP_TEST=1 npm test for socket tests with a stub voice service.
@@ -55,8 +62,8 @@ Events contain no patient details, have no guests or reminders, and are marked b
 The doctor dashboard shows the Calendar confirmation and links to the actual event.
 
 On provider failure, the relevant endpoint returns 503. A busy slot returns 409.
-Calendar events persist across clinic restarts, while intake history and briefing jobs
-are in memory. Google Calendar permits overlapping event creation, so competing writes
+Calendar events persist across clinic restarts, while the integrated launcher
+restores local appointment timers from its private state file. Google Calendar permits overlapping event creation, so competing writes
 from outside this clinic process can still race the recheck. Use only the two dedicated
 test calendars during rehearsal.
 

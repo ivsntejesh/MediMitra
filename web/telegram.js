@@ -808,12 +808,15 @@ These are from the clinic directory. Pick any open time below.`);
     const tick = async () => {
       if (Date.now() > until) return;
       try {
-        const res = await fetch(`${local}/voice/debriefs/${encodeURIComponent(bookingId)}`);
+        const secret = process.env.DOCTOR_CALL_SECRET;
+        const res = await fetch(`${local}/voice/debriefs/${encodeURIComponent(bookingId)}`, {
+          headers: secret ? { Authorization: 'Bearer ' + secret } : {}, redirect: 'error', signal: AbortSignal.timeout(14000),
+        });
         const data = res.ok ? await res.json() : null;
         if (data && ['failed', 'needs_review'].includes(data.status)) return;
         if (data && data.status === 'complete' && data.instructions) {
           const who = doctor || data.doctor || 'Your doctor';
-          const next = data.followup && data.followup.status === 'scheduled'
+          const next = process.env.FOLLOWUPS_ENABLED === '1' && process.env.VOICE_MODE === 'live' && data.followup?.status === 'scheduled'
             ? `\n\n📞 We'll call you on ${fmtIST(data.followup.dueAt)} to see how you're doing.` : '';
           if (alreadySent(chatId, data.instructions)) {
             if (next) await tg('sendMessage', { chat_id: chatId, text: `${next.trim()} We'll go over ${who}'s instructions above.` });
@@ -827,7 +830,8 @@ These are from the clinic directory. Pick any open time below.`);
       } catch (_) { /* voice briefly down; try again */ }
       setTimeout(tick, 60e3).unref();
     };
-    setTimeout(tick, Math.max(5e3, from - Date.now())).unref();
+    // A clinician can mark a visit finished early from the CLI or dashboard.
+    setTimeout(tick, 5e3).unref();
   }
 
   // After a scheduled callback, B reports the result on GET /voice/scheduled-calls

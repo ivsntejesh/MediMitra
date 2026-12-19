@@ -49,6 +49,18 @@ export function createMemoryServer({path,credentials,telegramSecret,telegramBind
   const followups=createFollowups(path)
   const bookings=createMatchedBookings(path)
   const matcher=bookings.matcher
+  // Only reports for this encounter can become the spoken handoff. A later
+  // attachment, doctor's note or another visit must never replace the intake.
+  function doctorVisit(actor,booking) {
+    const {patientId,intakeId}=booking
+    const {entries}=store.context(actor,{patientId,encounterId:intakeId,limit:100})
+    const reports=entries.filter(e=>e.kind==='patient_report')
+    const confirmed=reports.findLast(e=>e.source==='telegram' && e.text.startsWith('Patient-confirmed summary: '))
+    const intake=reports.findLast(e=>['voice','intake'].includes(e.source) &&
+      !e.text.startsWith("Patient's answer to the doctor's question") && !e.text.startsWith('Follow-up call about'))
+    return {...booking,language:followups.languageFor(patientId)||'en',
+      summary:confirmed?.text.slice('Patient-confirmed summary: '.length) || intake?.text || ''}
+  }
   async function invoke(actor,name,args) {
     const tool=tools.find(t=>t.name===name)
     if (!tool) throw new MemoryError(404,'unknown_tool')
@@ -156,10 +168,11 @@ export function createMemoryServer({path,credentials,telegramSecret,telegramBind
       }
       if(req.method==='POST' && url.pathname==='/v1/followups/due') return reply(200,{jobs:followups.due(actor)})
       if(req.method==='POST' && url.pathname==='/v1/followups/status') return reply(200,followups.transition(actor,await body()))
-      const matchedRecord=url.pathname.match(/^\/v1\/matched-bookings\/([\w-]+)\/(context|notes|followup)$/)
+      const matchedRecord=url.pathname.match(/^\/v1\/matched-bookings\/([\w-]+)\/(context|notes|followup|visit)$/)
       if(req.method==='POST' && matchedRecord) {
         try {
           const booking=bookings.findForDoctor(actor,matchedRecord[1])
+          if(matchedRecord[2]==='visit') return reply(200,doctorVisit(actor,booking))
           if(matchedRecord[2]==='context') return reply(200,store.context(actor,{patientId:booking.patientId}))
           if(matchedRecord[2]==='followup') {
             const input=await body()
@@ -178,7 +191,7 @@ export function createMemoryServer({path,credentials,telegramSecret,telegramBind
       }
       if(req.method==='POST' && url.pathname==='/v1/matched-bookings/list') {
         const input=await body()
-        try { return reply(200,{bookings:bookings.list(actor,input?.patientId)}) }
+        try { return reply(200,{bookings:bookings.list(actor,input?.patientId).map(b=>doctorVisit(actor,b))}) }
         catch(e) { if(e.status && e.code) throw new MemoryError(e.status,e.code); throw e }
       }
       if(req.method==='POST' && url.pathname==='/v1/doctor-context') {

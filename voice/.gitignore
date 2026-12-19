@@ -3,3 +3,5 @@ node_modules/
 
 # Private imported call results
 .bolna-imports/
+.briefings*.json*
+.debriefs*.json*

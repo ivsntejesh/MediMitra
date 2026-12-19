@@ -1,6 +1,7 @@
 import {readFileSync} from 'node:fs'
 import {createHash,randomUUID} from 'node:crypto'
 import {memoryClient} from '../memory/client.js'
+import {doctorCalls} from './doctor-calls.js'
 import {matchedProxy} from './matched-proxy.js'
 const page = readFileSync(new URL('./doctor.html',import.meta.url))
 const assets = {
@@ -18,43 +19,17 @@ export function calendar(now) {
 const valid = x=>typeof x==='string' && x.trim().length>0 && x.length<=1000
 const id = x=>valid(x) && /^[\w-]{1,100}$/.test(x)
 const supportsLanguage = (slot,language)=>(slot.languages??[slot.language]).includes(language)
-const languageNames={en:'English',kn:'Kannada',hi:'Hindi'}
-const visitTime=new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',hour:'numeric',minute:'2-digit'})
 export function clinic({now=Date.now, slots=calendar(now()), schedule=setTimeout,
-  voice=process.env.VOICE_URL || 'http://127.0.0.1:3001', calendarBackend, memory=process.env.MEMORY_URL?memoryClient():null}={}) {
-  const bookings=new Map(), reserved=new Set()
+  env=process.env, voice=process.env.VOICE_URL || 'http://127.0.0.1:3001', calendarBackend, memory=process.env.MEMORY_URL?memoryClient():null}={}) {
+  const bookings=new Map()
+  const calls=doctorCalls({voice,now,schedule,bookings,memory,env})
+  const reserved=new Set(slots.filter(slot=>[...bookings.values()].some(b=>
+    b.slotId===slot.slotId && b.startsAt===slot.startsAt)).map(slot=>slot.slotId))
+  if(env.DOCTOR_MEMORY_TOKEN && env.MEMORY_URL) {
+    void calls.sync()
+    setInterval(calls.sync,30000).unref()
+  }
   let bookingQueue=Promise.resolve()
-  async function send(b,manual=false) {
-    if(b.state!=='scheduled' && !(manual && b.state==='failed')) return
-    b.state='sending'
-    const {bookingId,intakeId,brief,patientId}=b
-    try {
-      const r=await fetch(voice+'/briefings',{method:'POST',redirect:'error',
-        headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(5000),
-        body:JSON.stringify({bookingId,intakeId,brief,patientId})})
-      const data=await r.json()
-      if(r.status!==202 || data.bookingId!==bookingId ||
-        !(data.status==='queued' && data.mode==='live' ||
-          data.status==='simulated' && data.mode==='mock')) throw Error()
-      b.state=data.status
-    } catch { b.state='failed' }
-  }
-  // Post-visit Doctor Debrief call: the doctor confirms what they advised, and
-  // voice turns it into the patient's written instructions and follow-up call.
-  async function debrief(b,manual=false) {
-    if(b.debriefState && !(manual && b.debriefState==='failed')) return
-    b.debriefState='sending'
-    try {
-      const r=await fetch(voice+'/debriefs',{method:'POST',redirect:'error',
-        headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(5000),
-        body:JSON.stringify({bookingId:b.bookingId,intakeId:b.intakeId,patientId:b.patientId,patientName:b.patientName,
-          doctor:b.doctor,startsAt:b.startsAt,language:b.language,brief:b.brief.slice(0,1000),concern:b.summary.slice(0,1000)})})
-      const data=await r.json()
-      if(r.status!==202 || data.bookingId!==b.bookingId) throw Error()
-      b.debriefState=data.status
-    } catch { b.debriefState='failed' }
-  }
-  const debriefAfter=(Number(process.env.DEBRIEF_AFTER_MINUTES)||30)*minute
   return async (req,res)=>{
     function reply(code,data) {
       res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'})
@@ -127,7 +102,10 @@ export function clinic({now=Date.now, slots=calendar(now()), schedule=setTimeout
           return reply(200,{bookings:visible})
         } catch { return error(403,'doctor_access_denied') }
       }
-      if(route==='GET /bookings') return reply(200,{bookings:[...bookings.values()]})
+      if(route==='GET /bookings') {
+        if(memory) return error(401,'use_authorized_workspace')
+        return reply(200,{bookings:[...bookings.values()]})
+      }
       if(route==='POST /doctor-context') {
         if(!memory) return error(503,'memory_unavailable')
         const bearer=req.headers.authorization?.match(/^Bearer (.+)$/)?.[1]
@@ -145,21 +123,10 @@ export function clinic({now=Date.now, slots=calendar(now()), schedule=setTimeout
         try { return reply(200,await (b.patientId?memory.forPatient(b.patientId):memory).doctorContext(bearer)) }
         catch { return error(403,'doctor_access_denied') }
       }
-      const briefingRoute=route.match(/^POST \/bookings\/([\w-]+)\/briefing-result$/)
-      if(briefingRoute){
-        const b=bookings.get(briefingRoute[1])
-        if(!b) return error(404,'booking_missing')
-        const bearer=req.headers.authorization?.match(/^Bearer (.+)$/)?.[1]
-        if(!bearer || !memory) return error(401,'doctor_credential_required')
-        try { await (b.patientId?memory.forPatient(b.patientId):memory).doctorContext(bearer) }
-        catch { return error(403,'doctor_access_denied') }
-        try {
-          const response=await fetch(voice+'/briefings/'+b.bookingId,{signal:AbortSignal.timeout(12000)})
-          if(!response.ok) return error(503,'briefing_unavailable')
-          const result=await response.json()
-          if(result.status==='complete') b.briefingResult=result
-          return reply(200,b.briefingResult||result)
-        } catch { return error(503,'briefing_unavailable') }
+      const doctorCall=route.match(/^POST \/(bookings|matched-bookings)\/([\w-]+)\/(brief|debrief|briefing-result|debrief-result)$/)
+      if(doctorCall) {
+        try {return reply(200,await calls.handle(req,doctorCall))}
+        catch(err) {return error(err.status||503,err.code||'voice_unavailable')}
       }
       const noteRoute=route.match(/^POST \/bookings\/([\w-]+)\/notes$/)
       if(noteRoute) {
@@ -175,20 +142,6 @@ export function clinic({now=Date.now, slots=calendar(now()), schedule=setTimeout
         if(!valid(data?.text) || !id(data?.requestKey)) return error(400,'invalid_note')
         try { return reply(200,await (b.patientId?memory.forPatient(b.patientId):memory).doctorNote(b.intakeId,data.text,data.requestKey,bearer)) }
         catch { return error(503,'note_not_saved_check_credential') }
-      }
-      const debriefRoute=route.match(/^POST \/bookings\/([\w-]+)\/debrief$/)
-      if(debriefRoute){
-        const b=bookings.get(debriefRoute[1])
-        if(!b) return error(404,'booking_missing')
-        await debrief(b,true)
-        return b.debriefState==='failed'?error(503,'voice_unavailable'):reply(200,{status:b.debriefState})
-      }
-      const trigger=route.match(/^POST \/bookings\/([\w-]+)\/brief$/)
-      if(trigger){
-        const b=bookings.get(trigger[1])
-        if(!b) return error(404,'booking_missing')
-        await send(b,true)
-        return b.state==='failed'?error(503,'voice_unavailable'):reply(200,{status:b.state})
       }
       if(route!=='POST /bookings') return error(404,'not_found')
       let body=''
@@ -224,15 +177,11 @@ export function clinic({now=Date.now, slots=calendar(now()), schedule=setTimeout
           :randomUUID()
         const calendarEvent=calendarBackend?await calendarBackend.reserve(slot,bookingId):{}
         if(!calendarEvent) return error(409,'slot_taken')
-        const brief=`Your ${visitTime.format(start)} IST patient prefers ${languageNames[language]??language}. `+
-          'Patient reports: '+summary+(unknowns.length?' Unknown: '+unknowns.join(', ')+'.':'')
         const b={doctor:slot.doctor,startsAt:slot.startsAt,language,patientId,patientName,
-          ...confirmation(bookingId),summary,unknowns,brief,state:'scheduled',...calendarEvent}
+          ...confirmation(bookingId),summary,unknowns,state:'scheduled',...calendarEvent}
         reserved.add(slotId)
-        bookings.set(bookingId,b)
+        calls.register(b)
         console.log('Confirmed intake',intakeId)
-        schedule(()=>debrief(b),Math.max(0,start+debriefAfter-now()))?.unref?.()
-        schedule(()=>send(b),Math.max(0,start-10*minute-now()))?.unref?.()
         return reply(201,confirmation(bookingId))
       } finally { finish() }
     } catch {
