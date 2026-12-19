@@ -1,16 +1,22 @@
 <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>MediMitra · Doctor handoff</title>
 <style>
-body{margin:auto;padding:6vw;max-width:840px;background:#eef5f3;color:#163c39;font:16px/1.5 system-ui}
-header,small{font-weight:600;color:#16695e;letter-spacing:.06em}h1{font:42px Georgia;margin:16px 0}
-article{background:white;padding:24px;margin:20px 0;border-radius:16px;overflow-wrap:anywhere}
-button{padding:12px 22px;border:0;border-radius:8px;background:#11675c;color:white;font-weight:bold;cursor:pointer}
-button:disabled{opacity:.6}h2{margin:0}p{white-space:pre-wrap}
+body{margin:auto;padding:clamp(24px,5vw,64px);max-width:880px;background:#f1f5f3;color:#163c39;font:16px/1.5 system-ui}
+header{font-weight:700;color:#16695e;letter-spacing:.1em;font-size:12px}h1{font:42px Georgia;margin:16px 0 8px}
+#status,small{color:#546d68}article{background:white;padding:clamp(20px,4vw,32px);margin:24px 0;border:1px solid #d9e5e0;border-radius:12px;overflow-wrap:anywhere}
+h2{margin:0;font-size:22px}h3{font-size:15px;margin:24px 0 4px}p,ul{margin:4px 0 12px;white-space:pre-wrap}ul{padding-left:22px}
+.meta{margin:4px 0 16px;display:block}.briefing{margin-top:24px;border-top:1px solid #d9e5e0;padding-top:20px;display:flex;align-items:center;flex-wrap:wrap;gap:12px;justify-content:space-between}
+.briefing small{display:block}.state{display:inline-block;padding:4px 9px;border-radius:5px;background:#e8f1ed;font-size:14px}.state[data-state="failed"]{background:#fff0e1;color:#8e4212}
+details{margin-top:20px;color:#546d68}details p{margin-top:8px;color:#163c39}summary{cursor:pointer}
+button{padding:12px 18px;border:0;border-radius:7px;background:#11675c;color:white;font-weight:bold;cursor:pointer}button:disabled{opacity:.6;cursor:wait}
 </style>
-<header>MEDIMITRA / CLINIC DEMO</header><h1>Doctor handoff</h1>
+<header>MEDIMITRA · SYNTHETIC CLINIC DEMO</header><h1>Doctor handoff</h1>
 <div id="status" role="status"></div><main></main>
 <script>
 const main=document.querySelector('main'),info=document.querySelector('#status')
+const languages={en:'English',kn:'Kannada',hi:'Hindi'}
+const states={scheduled:'Scheduled',sending:'Sending',queued:'Queued with voice provider',simulated:'Simulated call',failed:'Voice service unavailable'}
+const date=value=>new Date(value).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'})+' IST'
 let previous='',pending=false
 async function refresh(){
  if(pending)return
@@ -19,19 +25,32 @@ async function refresh(){
  const response=await fetch('bookings')
  if(!response.ok)throw Error()
  const {bookings}=await response.json()
- info.textContent=bookings.length?'Refreshing every 2 seconds · All times IST':'Waiting for a confirmed visit…'
+ info.textContent=bookings.length?`${bookings.length} confirmed ${bookings.length===1?'visit':'visits'} · All times IST`:'Waiting for a confirmed visit…'
  const key=JSON.stringify(bookings)
  if(key===previous)return
  main.replaceChildren()
  for(const b of bookings){
  const card=document.createElement('article')
  function add(tag,text){const el=document.createElement(tag);el.textContent=text;card.append(el);return el}
- add('h2',b.doctor+' · '+new Date(b.startsAt).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'})+' IST')
- add('small','Preferred language · '+b.language+'  /  Booking '+b.bookingId)
- add('p',b.brief)
- add('strong','Voice briefing · '+b.state+' ')
+ add('h2',b.doctor+' · '+date(b.startsAt))
+ add('small','Preferred language · '+(languages[b.language]||b.language)).className='meta'
+ add('small','Booking '+b.bookingId+' · Intake '+b.intakeId)
+ add('h3','Patient-reported history')
+ add('p',b.summary)
+ add('h3','Unknowns to clarify')
+ if(b.unknowns.length){
+ const list=add('ul','')
+ for(const unknown of b.unknowns){const item=document.createElement('li');item.textContent=unknown;list.append(item)}
+ }else add('p','None supplied')
+ const details=add('details','')
+ const heading=document.createElement('summary');heading.textContent='Spoken briefing script';details.append(heading)
+ const script=document.createElement('p');script.textContent=b.brief;details.append(script)
+ const panel=add('div','');panel.className='briefing'
+ const status=document.createElement('div');panel.append(status)
+ const label=document.createElement('small');label.textContent='Voice briefing';status.append(label)
+ const state=document.createElement('strong');state.className='state';state.dataset.state=b.state;state.textContent=states[b.state]||b.state;status.append(state)
  if(['scheduled','failed'].includes(b.state)){
- const btn=add('button',b.state==='failed'?'Retry briefing':'Brief now')
+ const btn=document.createElement('button');btn.textContent=b.state==='failed'?'Retry briefing':'Brief now';panel.append(btn)
  btn.onclick=async()=>{
  btn.disabled=true
  try{await fetch('bookings/'+b.bookingId+'/brief',{method:'POST'})}

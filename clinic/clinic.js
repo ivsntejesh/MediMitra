@@ -4,13 +4,16 @@ const page = readFileSync(new URL('./doctor.html',import.meta.url))
 const minute = 60000
 export function calendar(now) {
   return ['Dr A','Dr B'].map((doctor,i)=>({
-    doctor, slotId:'s'+(i+1), language:'en',
+    doctor, slotId:'s'+(i+1), language:'en', languages:['en','kn'],
     startsAt:new Date(Math.ceil(now/minute)*minute+(330+30+60*i)*minute)
       .toISOString().slice(0,19)+'+05:30'
   }))
 }
 const valid = x=>typeof x==='string' && x.trim().length>0 && x.length<=1000
 const id = x=>valid(x) && /^[\w-]{1,100}$/.test(x)
+const supportsLanguage = (slot,language)=>(slot.languages??[slot.language]).includes(language)
+const languageNames={en:'English',kn:'Kannada',hi:'Hindi'}
+const visitTime=new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',hour:'numeric',minute:'2-digit'})
 export function clinic({now=Date.now, slots=calendar(now()), schedule=setTimeout,
   voice=process.env.VOICE_URL || 'http://127.0.0.1:3001'}={}) {
   const bookings=new Map(), reserved=new Set()
@@ -45,8 +48,9 @@ export function clinic({now=Date.now, slots=calendar(now()), schedule=setTimeout
       }
       if(route==='GET /slots'){
         const lang=searchParams.get('language')??'en'
-        return reply(200,{slots:slots.filter(s=>s.language===lang &&
-          !reserved.has(s.slotId) && Date.parse(s.startsAt)>now())})
+        return reply(200,{slots:slots.filter(s=>supportsLanguage(s,lang) &&
+          !reserved.has(s.slotId) && Date.parse(s.startsAt)>now())
+          .map(({slotId,doctor,startsAt})=>({slotId,doctor,language:lang,startsAt}))})
       }
       if(route==='GET /bookings') return reply(200,{bookings:[...bookings.values()]})
       const trigger=route.match(/^POST \/bookings\/([\w-]+)\/brief$/)
@@ -68,19 +72,21 @@ export function clinic({now=Date.now, slots=calendar(now()), schedule=setTimeout
         !Array.isArray(unknowns)||!unknowns.every(valid)) return error(400,'invalid_booking')
       const slot=slots.find(s=>s.slotId===slotId)
       if(!slot) return error(404,'slot_missing')
-      if(language!==slot.language) return error(400,'language_mismatch')
+      if(!supportsLanguage(slot,language)) return error(400,'language_mismatch')
       const confirmation=bookingId=>({bookingId,intakeId,slotId,status:'confirmed'})
       // No await between checking availability and committing the reservation.
       for(const b of bookings.values()) if(b.intakeId===intakeId){
-        if(b.slotId===slotId && b.summary===summary &&
+        if(b.slotId===slotId && b.language===language && b.summary===summary &&
           JSON.stringify(b.unknowns)===JSON.stringify(unknowns)) return reply(200,confirmation(b.bookingId))
         return error(409,'intake_already_booked')
       }
       const start=Date.parse(slot.startsAt)
       if(reserved.has(slotId)||start<=now()) return error(409,'slot_taken')
       const bookingId=randomUUID()
-      const brief='Patient reports: '+summary+(unknowns.length?' Unknown: '+unknowns.join(', ')+'.':'')
-      const b={...slot,...confirmation(bookingId),summary,unknowns,brief,state:'scheduled'}
+      const brief=`Your ${visitTime.format(start)} IST patient prefers ${languageNames[language]??language}. `+
+        'Patient reports: '+summary+(unknowns.length?' Unknown: '+unknowns.join(', ')+'.':'')
+      const b={doctor:slot.doctor,startsAt:slot.startsAt,language,
+        ...confirmation(bookingId),summary,unknowns,brief,state:'scheduled'}
       reserved.add(slotId)
       bookings.set(bookingId,b)
       console.log('Confirmed intake',intakeId)
