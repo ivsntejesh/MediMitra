@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>MediMitra</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="phone">
+    <header class="bar">
+      <div class="avatar">M</div>
+      <div class="who">
+        <div class="name">MediMitra</div>
+        <div class="status" id="status">Clinic assistant</div>
+      </div>
+      <button class="restart" id="restart" type="button" title="Start a new session">New</button>
+    </header>
+    <div class="banner" id="banner" hidden></div>
+    <main class="chat" id="chat" aria-live="polite"></main>
+    <div class="actions" id="actions"></div>
+    <form class="composer" id="composer" autocomplete="off">
+      <input id="input" type="text" placeholder="Type a message" aria-label="Message" disabled>
+      <button id="send" type="submit" disabled>Send</button>
+    </form>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

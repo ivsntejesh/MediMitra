@@ -1,0 +1,15 @@
+{
+  "name": "medimitra-web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MediMitra patient chat and same-origin proxy (role A)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/smoke.js"
+  },
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}

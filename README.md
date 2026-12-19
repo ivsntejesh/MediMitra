@@ -1,1 +1,42 @@
 # MediMitra
+
+AI patient intake demo for the Bolna hackathon: chat intake, Bolna voice call, doctor booking, and a doctor brief before the visit. Synthetic data only.
+
+| Folder   | Owner | Port | What it does |
+|----------|-------|------|--------------|
+| `web/`   | A     | 3000 | Patient chat UI + same-origin proxy (`/voice/*` -> 3001, `/clinic/*` -> 3002, prefix stripped) |
+| `voice/` | B     | 3001 | Bolna voice intake + doctor briefing calls |
+| `clinic/`| C     | 3002 | Slots, bookings, doctor view at `/doctor` |
+
+Branches: `a-chat`, `b-voice`, `c-clinic`. A merges to `main`. Node 20+, Express, plain browser JS, in-memory state.
+
+## Run everything (demo laptop)
+
+Open three terminals from the repo root:
+
+```bash
+cd voice  && npm install && npm start   # 3001
+cd clinic && npm install && npm start   # 3002
+cd web    && npm install && FIXTURES=none npm start   # 3000
+```
+
+Then open http://localhost:3000 (patient) and http://localhost:3002/doctor (doctor).
+
+## Run web/ alone (before integration)
+
+```bash
+cd web && npm install && npm start
+```
+
+`FIXTURES` controls what `web/` fakes locally using contract v1:
+
+- `all` (default): fakes both B and C, nothing else needed
+- `voice`: fakes B only, proxies `/clinic` to C
+- `clinic`: fakes C only, proxies `/voice` to B
+- `none`: proxies everything (use this for the real demo)
+
+A yellow banner in the chat shows whenever anything is simulated.
+
+## Secrets
+
+Never commit `.env`, Bolna keys, phone numbers or transcripts. Each folder ships a `.env.example`.
