@@ -58,3 +58,11 @@ Emergency stops now show tap-to-call numbers from `GET /voice/emergency` (108, 1
 When a call finishes ("Call me now"), the chat and the bot show the call summary and offer: Book an appointment, Fix the summary, Add more details, Call me again (new intakeId suffix `-rN`), I need emergency help, That's all for now. A `possibleEmergency` result goes straight to the emergency numbers; a `booking` made during the call is shown and A's booking step is skipped. The doctor list for "Book an appointment" is C's `/slots` today and can be swapped for a richer doctor picker later.
 
 For "Call me later", the bot watches `GET /voice/scheduled-calls` from the slot start for 45 minutes. When the call's entry has `state: "completed"` with `summary` (plus optional `unknowns`, `possibleEmergency`, `booking`), it sends the same summary and next steps in Telegram. `voice/` needs to set those fields when the scheduled Bolna execution completes.
+
+### Telegram: voice notes, photos and PDFs
+
+- Voice notes (up to 1 minute) are transcribed with Sarvam speech-to-text (`saaras:v4`, same `SARVAM_API_KEY`), echoed back as "I heard: …", and used as the patient's typed answer.
+- Photos and PDFs (up to 10 MB) are stored per patient under `web/uploads/<patientId>/` (git-ignored, local only). A short note goes on the shared memory record so the doctor's context shows the file was shared.
+- The patient-confirmed (or corrected) summary is also written to shared memory under the patient's `tg-…` ID.
+- Memory writes need `MEMORY_URL` and `MEMORY_TOKEN` (start-demo.js sets `demo-telegram-token`). Without them the bot still works and skips the notes.
+- Emergency screen: the doctor brief is sent after 60 s (`EMERGENCY_BRIEF_DELAY_MS`) unless the patient taps "Not an emergency, continue". "Start over" sends it at once.

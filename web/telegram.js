@@ -1,5 +1,6 @@
 'use strict';
 const crypto = require('crypto');
+const media = require('./patient-media');
 // Telegram patient channel (long polling, no public URL needed).
 // Runs the same intake as the web chat by calling this server's own routes
 // (/ai/*, /voice/*, /clinic/*), so fixtures, proxying and logs are shared.
@@ -18,6 +19,7 @@ const LANGS = [
 const LANG_NAME = Object.fromEntries(LANGS.map((l) => [l.code, l.label.split(' ').pop()]));
 const RED_FLAGS = /(chest pain|can'?t breathe|cannot breathe|difficulty breathing|unconscious|fainted|seizure|heavy bleeding|bleeding a lot|stroke|face droop|suicid|kill myself|overdose)/i;
 const POLL_MS = 2000;
+const EMERGENCY_BRIEF_DELAY_MS = Number(process.env.EMERGENCY_BRIEF_DELAY_MS) || 60000;
 const SCHEDULED_POLL_MS = 5000; // loopback only, so cheap
 const POLL_LIMIT_MS = { live: 5 * 60 * 1000, mock: 60 * 1000, text: 60 * 1000 };
 
@@ -64,13 +66,10 @@ function start({ port, aiEnabled }) {
         if (u.message.from && c.user_id === u.message.from.id) sessions.get(chatId).onPhone(c.phone_number);
         return;
       }
+      const m = u.message;
+      if (m.voice || m.audio || m.document || (m.photo && m.photo.length)) { await onMedia(chatId, m); return; }
       if (!text) return;
-      const cur = sessions.get(chatId);
-      if (text === '/start' || text === '/restart' || text === '/new' || !cur || cur.finished) {
-        startSession(chatId);
-        return; // greeting asks for the concern
-      }
-      sessions.get(chatId).onText(text);
+      await deliverText(chatId, text);
     } else if (u.callback_query) {
       const q = u.callback_query;
       const chatId = q.message && q.message.chat.id;
@@ -78,6 +77,73 @@ function start({ port, aiEnabled }) {
       const s = sessions.get(chatId);
       if (s) s.onButton(q.data, q.message.message_id);
     }
+  }
+
+  const patientIdFor = (chatId) => 'tg-' + crypto.createHash('sha256').update('medimitra:' + chatId).digest('hex').slice(0, 16);
+  const say = (chatId, text) => tg('sendMessage', { chat_id: chatId, text }).catch(() => {});
+
+  // Typed text, or a transcribed voice note. Starts a session when none is running;
+  // a first message then answers the greeting's question.
+  async function deliverText(chatId, text, fromVoice) {
+    const cur = sessions.get(chatId);
+    if (text === '/start' || text === '/restart' || text === '/new') { startSession(chatId); return; }
+    if (!cur || cur.finished) {
+      const s = startSession(chatId);
+      if (!fromVoice) return; // greeting asks for the concern
+      for (let i = 0; i < 50 && !s.waiter; i++) await sleep(100);
+      s.onText(text);
+      return;
+    }
+    cur.onText(text);
+  }
+
+  async function download(fileId, maxBytes) {
+    const f = await tg('getFile', { file_id: fileId });
+    if (!f.file_path || (f.file_size && f.file_size > maxBytes)) throw new Error('too_large');
+    const res = await fetch(`${API_BASE}/file/bot${token}/${f.file_path}`, { signal: AbortSignal.timeout(30000) });
+    if (!res.ok) throw new Error('download_' + res.status);
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > maxBytes) throw new Error('too_large');
+    return buf;
+  }
+
+  // Voice notes become patient text; photos and PDFs go on the patient's record.
+  async function onMedia(chatId, m) {
+    const patientId = patientIdFor(chatId);
+    const s = sessions.get(chatId);
+    tg('sendChatAction', { chat_id: chatId, action: 'typing' }).catch(() => {});
+    if (m.voice || m.audio) {
+      const f = m.voice || m.audio;
+      if ((f.duration || 0) > 60) return say(chatId, 'Please keep voice notes under a minute, or type your message.');
+      if (!process.env.SARVAM_API_KEY) return say(chatId, 'Voice notes aren\'t available right now. Please type your message.');
+      let heard;
+      try { heard = await media.transcribe(await download(f.file_id, 5 * 1024 * 1024), f.mime_type); } catch (e) {
+        console.log(`[telegram] voice note failed (${e.message})`);
+        return say(chatId, 'I couldn\'t process that voice note. Please try again or type your message.');
+      }
+      if (!heard.text) return say(chatId, 'I couldn\'t make out that voice note. Please try again or type your message.');
+      await say(chatId, `🎤 I heard: "${heard.text}"`);
+      return deliverText(chatId, heard.text, true);
+    }
+    const doc = m.document;
+    const f = doc || m.photo[m.photo.length - 1];
+    const mime = doc ? doc.mime_type || '' : 'image/jpeg';
+    if (!media.FILE_TYPES.test(mime)) return say(chatId, 'I can save photos and PDF files. Please send it as one of those.');
+    if (f.file_size && f.file_size > media.MAX_FILE_BYTES) return say(chatId, 'That file is too large. Please send one under 10 MB.');
+    let stored;
+    try {
+      stored = media.storeFile(patientId, doc ? doc.file_name : 'photo.jpg', await download(f.file_id, media.MAX_FILE_BYTES));
+    } catch (e) {
+      console.log(`[telegram] file save failed (${e.message})`);
+      return say(chatId, 'I couldn\'t save that file. Please try again.');
+    }
+    const caption = String(m.caption || '').trim().slice(0, 300);
+    const what = doc ? `a ${mime === 'application/pdf' ? 'PDF' : 'image'} file "${media.safeName(doc.file_name)}"` : 'a photo';
+    const note = `Patient shared ${what} (${Math.ceil(stored.bytes / 1024)} KB) in Telegram${caption ? `, with the note: "${caption}"` : ''}. Stored at the clinic as ${stored.name}.`;
+    const saved = await media.saveNote(patientId, s && !s.finished ? s.intakeId : null, note, 'file-' + f.file_unique_id);
+    if (s && !s.finished) s.transcript.push({ role: 'patient', text: `[Shared ${what}${caption ? `: ${caption}` : ''}]` });
+    console.log(`[telegram] stored file for ${patientId} (${stored.bytes} bytes, memory=${saved})`);
+    await say(chatId, `📎 Saved to your record for the doctor${saved ? '' : ' (the clinic will see it on this computer)'}.${s && !s.finished && s.waiter ? ' Carry on with the question above.' : ' Send /start to tell me what\'s wrong.'}`);
   }
 
   function startSession(chatId) {
@@ -91,6 +157,7 @@ function start({ port, aiEnabled }) {
         s.send('Something went wrong. Send /start to begin again.').catch(() => {});
       }
     }).finally(() => { if (sessions.get(chatId) === s) s.finished = true; });
+    return s;
   }
 
   class Session {
@@ -256,13 +323,18 @@ function start({ port, aiEnabled }) {
 
     async redFlagStop(text, force) {
       if (!force && !RED_FLAGS.test(text)) return false;
-      // B briefs the doctor with what triggered this and what the patient said so far.
-      this.api('POST', '/voice/emergencies', {
+      // B briefs the doctor (a real call in live mode) with what triggered this.
+      // Wait a minute so a patient who taps "Not an emergency" doesn't ring the
+      // doctor; with no answer, or "Start over", the brief goes ahead.
+      const brief = () => this.api('POST', '/voice/emergencies', {
         intakeId: this.intakeId, patientId: this.patientId, concern: this.concern || 'Not given',
         details: String(this.details || this.answersSoFar() || '').slice(0, 1000),
         trigger: String(text || this.turns.at(-1)?.a || this.concern || '').slice(0, 1000),
         language: this.language,
       }).catch(() => {});
+      let briefed = false;
+      const sendBrief = () => { if (!briefed) { briefed = true; brief(); } };
+      const timer = setTimeout(sendBrief, EMERGENCY_BRIEF_DELAY_MS);
       const r = await this.api('GET', '/voice/emergency');
       const contacts = (r.ok && Array.isArray(r.data.contacts) ? r.data.contacts : null)
         || [{ label: 'Ambulance (108)', tel: '108' }, { label: 'Emergency (112)', tel: '112' }];
@@ -271,7 +343,14 @@ function start({ port, aiEnabled }) {
         { label: '✅ Not an emergency, continue', value: 'go' },
         { label: '🔁 Start over', value: 'restart' },
       ]);
-      if (v === 'go') { this.flagCleared = true; await this.bot('OK, let\'s carry on.'); return false; }
+      if (v === 'go') {
+        if (!briefed) { clearTimeout(timer); briefed = true; }
+        this.flagClearedAt = this.turns.length;
+        this.callFlagCleared = true;
+        await this.bot('OK, let\'s carry on.');
+        return false;
+      }
+      clearTimeout(timer); sendBrief();
       setImmediate(() => startSession(this.chatId));
       throw new Stopped();
     }
@@ -333,7 +412,8 @@ function start({ port, aiEnabled }) {
     async followUps(stage, max, scripted, callSummary) {
       let asked = 0;
       const lang = stage === 'text' ? this.language : 'en';
-      const flagged = (d) => d.redFlag && !this.flagCleared && (!callSummary || asked > 0);
+      // A dismissed flag only covers what the patient had said then; anything new is screened again.
+      const flagged = (d) => d.redFlag && this.turns.length !== this.flagClearedAt && (!callSummary || asked > 0);
       for (let i = 0; i < max; i++) {
         let q;
         if (aiEnabled()) {
@@ -445,7 +525,15 @@ function start({ port, aiEnabled }) {
       }
     }
 
+    // The summary the patient confirmed or corrected, on the shared record under this patient.
+    async saveConfirmed(summary) {
+      if (!summary || summary === this.savedSummary) return;
+      this.savedSummary = summary;
+      await media.saveNote(this.patientId, this.intakeId.replace(/-r\d+$/, ''), `Patient-confirmed summary: ${summary}`, `confirmed-${this.intakeId}-${summary}`);
+    }
+
     async book(confirmed) {
+      await this.saveConfirmed(confirmed.summary);
       let anyLanguage = false;
       for (;;) {
         const q = anyLanguage ? '' : `?language=${encodeURIComponent(this.language)}`;
@@ -529,7 +617,7 @@ function start({ port, aiEnabled }) {
     async afterCall(result) {
       let r = result;
       for (;;) {
-        if (r.possibleEmergency && !this.flagCleared && await this.redFlagStop('', true)) return null;
+        if (r.possibleEmergency && !this.callFlagCleared && await this.redFlagStop('', true)) return null;
         if (r.booking && r.booking.bookingId) {
           const b = r.booking;
           await this.send(`📞 Call summary\n\n📝 ${r.summary}\n\n✅ Booked during the call\nDoctor: ${b.doctor || 'Your doctor'}${b.startsAt ? `\nWhen: ${fmtIST(b.startsAt)}` : ''}\nBooking: ${b.bookingId}\n\nSend /start for a new request.`);
@@ -545,8 +633,8 @@ function start({ port, aiEnabled }) {
           { label: '👋 That\'s all for now', value: 'done' },
         ]);
         if (v === 'book') return { summary: r.summary, unknowns: r.unknowns || [] };
-        if (v === 'emergency') { this.flagCleared = false; if (await this.redFlagStop('', true)) return null; }
-        if (v === 'done') { await this.send('Thanks. Your summary is saved for the clinic. Send /start whenever you want to book.'); return null; }
+        if (v === 'emergency') { if (await this.redFlagStop('', true)) return null; }
+        if (v === 'done') { await this.saveConfirmed(r.summary); await this.send('Thanks. Your summary is saved for the clinic. Send /start whenever you want to book.'); return null; }
         if (v === 'fix') {
           const fixed = await this.ask('Send the corrected summary in one message (for example change left to right).');
           await this.redFlagStop(fixed); // typed by the patient, so screen it
