@@ -19,6 +19,7 @@ const LANGS = [
 const LANG_NAME = Object.fromEntries(LANGS.map((l) => [l.code, l.label.split(' ').pop()]));
 const RED_FLAGS = /(chest pain|can'?t breathe|cannot breathe|difficulty breathing|unconscious|fainted|seizure|heavy bleeding|bleeding a lot|stroke|face droop|suicid|kill myself|overdose)/i;
 const POLL_MS = 2000;
+const DOCTOR_NOTE_POLL_MS = Number(process.env.DOCTOR_NOTE_POLL_MS) || 20000;
 const EMERGENCY_BRIEF_DELAY_MS = Number(process.env.EMERGENCY_BRIEF_DELAY_MS) || 60000;
 const SCHEDULED_POLL_MS = 5000; // loopback only, so cheap
 const POLL_LIMIT_MS = { live: 5 * 60 * 1000, mock: 60 * 1000, text: 60 * 1000 };
@@ -87,6 +88,7 @@ function start({ port, aiEnabled }) {
   async function deliverText(chatId, text, fromVoice) {
     const cur = sessions.get(chatId);
     if (text === '/start' || text === '/restart' || text === '/new') { startSession(chatId); return; }
+    if (text === '/record') { await showRecord(chatId); return; }
     if (!cur || cur.finished) {
       const s = startSession(chatId);
       if (!fromVoice) return; // greeting asks for the concern
@@ -146,7 +148,45 @@ function start({ port, aiEnabled }) {
     await say(chatId, `📎 Saved to your record for the doctor${saved ? '' : ' (the clinic will see it on this computer)'}.${s && !s.finished && s.waiter ? ' Carry on with the question above.' : ' Send /start to tell me what\'s wrong.'}`);
   }
 
+  const when = (iso) => new Date(iso).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+
+  // The same shared record the doctor sees, read back for the patient.
+  async function showRecord(chatId) {
+    const entries = await media.readRecord(patientIdFor(chatId));
+    if (entries === null) return say(chatId, 'Your record isn\'t available right now. Please try again in a moment.');
+    if (!entries.length) return say(chatId, 'Your record is empty so far. Send /start to tell me what\'s wrong.');
+    const lines = entries.slice(-8).map((e) => `• ${when(e.createdAt)} ${e.kind === 'doctor_note' ? '🩺 Doctor' : e.source === 'voice' ? '📞 Call' : '💬 You'}: ${String(e.text).slice(0, 220)}`);
+    return say(chatId, `🗂 Your record (what the clinic sees)
+
+${lines.join('\n\n')}`);
+  }
+
+  // Doctor notes and follow-ups (C's clinic workspace) pushed to the patient.
+  const watched = new Map(); // chatId -> last seen doctor-note time
+  async function checkDoctorNotes() {
+    for (const [chatId, seen] of watched) {
+      const entries = await media.readRecord(patientIdFor(chatId));
+      if (!entries) continue;
+      const fresh = entries.filter((e) => e.kind === 'doctor_note' && e.createdAt > seen);
+      if (!fresh.length) continue;
+      watched.set(chatId, fresh[fresh.length - 1].createdAt);
+      for (const e of fresh) await say(chatId, `🩺 Message from your doctor:
+
+${String(e.text).slice(0, 800)}
+
+Send /record to see your full record.`);
+    }
+  }
+  const watch = async (chatId) => {
+    if (watched.has(chatId)) return;
+    const entries = await media.readRecord(patientIdFor(chatId));
+    const last = (entries || []).filter((e) => e.kind === 'doctor_note').map((e) => e.createdAt).sort().pop() || new Date().toISOString();
+    watched.set(chatId, last);
+  };
+  setInterval(() => checkDoctorNotes().catch((e) => console.log('[telegram] doctor note check failed', e.message)), DOCTOR_NOTE_POLL_MS).unref();
+
   function startSession(chatId) {
+    watch(chatId).catch(() => {});
     const old = sessions.get(chatId);
     if (old) old.stop();
     const s = new Session(chatId);
@@ -295,12 +335,12 @@ function start({ port, aiEnabled }) {
       w.resolve(value);
     }
 
-    async api(method, path, body) {
+    async api(method, path, body, extraHeaders) {
       this.check();
       try {
         const res = await fetch(local + path, {
           method,
-          headers: body ? { 'content-type': 'application/json' } : undefined,
+          headers: body || extraHeaders ? { ...(body ? { 'content-type': 'application/json' } : {}), ...extraHeaders } : undefined,
           body: body ? JSON.stringify(body) : undefined,
         });
         let data = {};
@@ -532,8 +572,25 @@ function start({ port, aiEnabled }) {
       await media.saveNote(this.patientId, this.intakeId.replace(/-r\d+$/, ''), `Patient-confirmed summary: ${summary}`, `confirmed-${this.intakeId}-${summary}`);
     }
 
+    // C's doctor matching (mock directory) through B's tool bridge. Suggestion only.
+    async suggestDoctor(summary) {
+      const secret = process.env.VOICE_TOOLS_SECRET;
+      if (!secret) return;
+      const r = await this.api('POST', '/voice/tools/match-doctors',
+        { concern: `${this.concern}. ${summary}`.slice(0, 1000), language: ['en', 'kn', 'hi'].includes(this.language) ? this.language : 'en' },
+        { authorization: 'Bearer ' + secret });
+      if (!r.ok || r.data.status !== 'matched' || !Array.isArray(r.data.doctors) || !r.data.doctors.length) return;
+      const lines = r.data.doctors.slice(0, 3).map((d, i) => `${i ? '•' : '⭐'} ${d.name}, ${d.specialty}, ₹${d.feeInr}, speaks ${(d.languages || []).map((l) => LANG_NAME[l] || l).join('/')}${(d.modes || []).includes('video') ? ', video ok' : ''}`);
+      await this.send(`🩺 Best match for what you described:
+
+${lines.join('\n')}
+
+These are from the clinic directory. Pick any open time below.`);
+    }
+
     async book(confirmed) {
       await this.saveConfirmed(confirmed.summary);
+      await this.suggestDoctor(confirmed.summary).catch(() => {});
       let anyLanguage = false;
       for (;;) {
         const q = anyLanguage ? '' : `?language=${encodeURIComponent(this.language)}`;

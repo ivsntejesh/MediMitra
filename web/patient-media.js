@@ -57,6 +57,19 @@ async function transcribe(buffer, mime) {
   return { text: String(data.transcript || '').trim().slice(0, 1000), language: data.language_code || null };
 }
 
+// Reads the patient's shared record (reports, call summaries, doctor notes). Null when unavailable.
+async function readRecord(patientId) {
+  try {
+    const m = await memory();
+    if (!m) return null;
+    const ctx = await m.forPatient(patientId).context();
+    return Array.isArray(ctx.entries) ? ctx.entries : [];
+  } catch (e) {
+    console.log(`[memory] could not read record (${e.message})`);
+    return null;
+  }
+}
+
 const safeName = (n) => String(n || 'file').replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^\.+/, '').slice(-80) || 'file';
 
 // Stores a file for one patient. Returns { name, bytes } or throws.
@@ -69,4 +82,4 @@ function storeFile(patientId, name, buffer) {
   return { name: file, bytes: buffer.length };
 }
 
-module.exports = { saveNote, transcribe, storeFile, safeName, MAX_FILE_BYTES, FILE_TYPES, UPLOAD_DIR };
+module.exports = { readRecord, saveNote, transcribe, storeFile, safeName, MAX_FILE_BYTES, FILE_TYPES, UPLOAD_DIR };

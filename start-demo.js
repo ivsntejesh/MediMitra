@@ -39,6 +39,6 @@ process.on('SIGTERM',()=>stop());
   if(!ready || stopping){stop(1);return}
   start('voice',['--env-file-if-exists=.env','server.js'],{PORT:voicePort,MEMORY_TOKEN:'demo-voice-token',VOICE_TOOLS_SECRET:'demo-voice-tools-secret',ALLOW_DEMO_PATIENT_FALLBACK:'1'});
   start('clinic',['--env-file-if-exists=.env','server.js'],{CLINIC_PORT:clinicPort,MEMORY_TOKEN:'demo-intake-token'});
-  start('web',['server.js'],{PORT:webPort,MEMORY_TOKEN:'demo-telegram-token'}); // bot writes confirmed summaries and file notes
+  start('web',['server.js'],{PORT:webPort,MEMORY_TOKEN:'demo-telegram-token',VOICE_TOOLS_SECRET:'demo-voice-tools-secret'}); // bot writes confirmed summaries and file notes
   console.log(`Patient http://127.0.0.1:${webPort} | Doctor http://127.0.0.1:${clinicPort}/doctor | Memory MCP ${shared.MEMORY_URL}/mcp`);
 })();

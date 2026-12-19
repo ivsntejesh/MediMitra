@@ -66,3 +66,6 @@ For "Call me later", the bot watches `GET /voice/scheduled-calls` from the slot 
 - The patient-confirmed (or corrected) summary is also written to shared memory under the patient's `tg-…` ID.
 - Memory writes need `MEMORY_URL` and `MEMORY_TOKEN` (start-demo.js sets `demo-telegram-token`). Without them the bot still works and skips the notes.
 - Emergency screen: the doctor brief is sent after 60 s (`EMERGENCY_BRIEF_DELAY_MS`) unless the patient taps "Not an emergency, continue". "Start over" sends it at once.
+- Doctor matching: before the slot list the bot shows C's top 3 matched doctors (via B's `/voice/tools/match-doctors`, needs `VOICE_TOOLS_SECRET`; start-demo sets it). Suggestion only.
+- `/record` shows the patient the same shared record the doctor sees (call summaries, confirmed summary, files, doctor notes).
+- Doctor notes and follow-ups written in the clinic workspace are pushed to the patient's chat (checked every 20 s, `DOCTOR_NOTE_POLL_MS`).
