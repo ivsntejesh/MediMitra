@@ -1,0 +1,49 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MediMitra · Doctor handoff</title>
+<style>
+body{margin:auto;padding:6vw;max-width:840px;background:#eef5f3;color:#163c39;font:16px/1.5 system-ui}
+header,small{font-weight:600;color:#16695e;letter-spacing:.06em}h1{font:42px Georgia;margin:16px 0}
+article{background:white;padding:24px;margin:20px 0;border-radius:16px;overflow-wrap:anywhere}
+button{padding:12px 22px;border:0;border-radius:8px;background:#11675c;color:white;font-weight:bold;cursor:pointer}
+button:disabled{opacity:.6}h2{margin:0}p{white-space:pre-wrap}
+</style>
+<header>MEDIMITRA / CLINIC DEMO</header><h1>Doctor handoff</h1>
+<div id="status" role="status"></div><main></main>
+<script>
+const main=document.querySelector('main'),info=document.querySelector('#status')
+let previous='',pending=false
+async function refresh(){
+ if(pending)return
+ pending=true
+ try{
+ const response=await fetch('bookings')
+ if(!response.ok)throw Error()
+ const {bookings}=await response.json()
+ info.textContent=bookings.length?'Refreshing every 2 seconds · All times IST':'Waiting for a confirmed visit…'
+ const key=JSON.stringify(bookings)
+ if(key===previous)return
+ main.replaceChildren()
+ for(const b of bookings){
+ const card=document.createElement('article')
+ function add(tag,text){const el=document.createElement(tag);el.textContent=text;card.append(el);return el}
+ add('h2',b.doctor+' · '+new Date(b.startsAt).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'})+' IST')
+ add('small','Preferred language · '+b.language+'  /  Booking '+b.bookingId)
+ add('p',b.brief)
+ add('strong','Voice briefing · '+b.state+' ')
+ if(['scheduled','failed'].includes(b.state)){
+ const btn=add('button',b.state==='failed'?'Retry briefing':'Brief now')
+ btn.onclick=async()=>{
+ btn.disabled=true
+ try{await fetch('bookings/'+b.bookingId+'/brief',{method:'POST'})}
+ catch{info.textContent='Connection lost. Checking status…'}
+ finally{previous='';btn.disabled=false;refresh()}
+ }
+ }
+ main.append(card)
+ }
+ previous=key
+ }catch{info.textContent='Clinic offline · Last displayed information may be stale.'}
+ finally{pending=false}
+}
+refresh();setInterval(refresh,2000)
+</script>
