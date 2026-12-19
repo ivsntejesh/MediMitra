@@ -222,6 +222,12 @@ async function followUps(stage, max, scripted) {
     asked++;
     if (await redFlagStop(a)) return true;
   }
+  // Hit the question cap: one more AI pass so an emergency in the last answer
+  // (in any language, not just the English keywords) still stops booking.
+  if (state.ai && asked >= max) {
+    const d = await aiCall('/ai/next', { concern: state.concern, turns: state.turns, language: stage === 'text' ? state.language : 'en', stage }, '…');
+    if (d.redFlag) return redFlagStop('', true);
+  }
   return false;
 }
 

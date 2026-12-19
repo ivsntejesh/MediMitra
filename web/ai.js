@@ -28,10 +28,24 @@ Hard rules:
 function nextPrompt({ concern, turns, language, stage }) {
   const lang = LANG[language] || 'English';
   const goal = stage === 'text'
-    ? 'The patient chose to continue in chat instead of a call. Fill the most important remaining gaps for the doctor, such as exact location or side, getting better or worse, current medicines, and previous episodes or injuries.'
-    : 'Find out what the doctor most needs first: when it started, where exactly (side), and what it stops the patient doing.';
+    ? 'Goal: the patient is continuing in chat instead of a call. Find the single most useful missing fact for the doctor.'
+    : 'Goal: this is the first part of the chat, before any call. Find the single most useful missing fact for the doctor, focusing on when it started, the spot or side (only where that applies), and what it stops them doing.';
+  const doneRule = stage === 'text'
+    ? 'Set done true, with an empty question, when start, change over time, medicines and past problems are all known. Do not keep asking about other symptoms once those four are known.'
+    : 'Set done true, with an empty question, when start, the spot or side (if it applies) and what it stops them doing are all known.';
+  const system = `${RULES}
+${goal}
+Useful facts: when it started; getting better or worse; the spot or side, ONLY for pain or a problem in one body part; other symptoms; what it stops them doing; current medicines; similar problems before.
+Never ask which side or where for whole-body problems such as fever, cough, tiredness or feeling unwell. If the patient said "both", the side is known. If the complaint is vague, ask what they are feeling.
+A duration in the concern (such as "for 3 days") means the start is already known; do not ask it again.
+Emergencies also include: coughing or vomiting blood, blood in stool, one-sided weakness or face droop, sudden trouble speaking, a fit, or a very drowsy child. Set redFlag true for these even if the patient sounds calm. Ordinary pain, fever, rash or a small cut alone is not an emergency.
+Fill the JSON fields in order. Decide "redFlag" first. First list in "known" every fact already given, then in "missing" the useful facts not in "known", then ask about the most important missing one.
+${doneRule}
+Quick replies must directly answer the question.
+Return only JSON: {"redFlag": boolean, "known": string[] (short, English), "missing": string[] (short, English, max 3), "question": string, "quickReplies": string[] (2 to 4, each under 5 words), "done": boolean}
+Language: "known" and "missing" are in English, but "question" and "quickReplies" MUST be in ${lang}, in its own script, even when the patient wrote in English.`;
   return [
-    { role: 'system', content: `${RULES}\nGoal: ${goal}\nReply in ${lang}.\nReturn only JSON: {"question": string, "quickReplies": string[] (2 to 4 short answers the patient might tap, each under 5 words, in ${lang}), "done": boolean (true when the goal facts are covered; then question may be empty), "redFlag": boolean}` },
+    { role: 'system', content: system },
     { role: 'user', content: JSON.stringify({ concern, conversation: turns }) },
   ];
 }
@@ -57,7 +71,7 @@ async function complete(messages, timeoutMs) {
         model: MODEL,
         messages,
         temperature: 0.3,
-        max_tokens: 400,
+        max_tokens: 600,
         response_format: { type: 'json_object' },
         ...(REASONING ? { reasoning_effort: REASONING } : {}),
       }),
