@@ -165,6 +165,11 @@ ${lines.join('\n\n')}`);
 
   // Doctor notes and follow-ups (C's clinic workspace) pushed to the patient.
   const watched = new Map(); // chatId -> last seen doctor-note time
+  // Post-visit instructions are saved as a doctor note too. Whichever path
+  // reaches the patient first sends them; the other skips (per chat).
+  const sentTexts = new Map(); // chatId -> Set of note texts already sent
+  const alreadySent = (chatId, text) => [...(sentTexts.get(chatId) || [])].some((t) => text.includes(t) || t.includes(text));
+  const markSent = (chatId, text) => { if (!sentTexts.has(chatId)) sentTexts.set(chatId, new Set()); sentTexts.get(chatId).add(String(text)); };
   async function checkDoctorNotes() {
     for (const [chatId, seen] of watched) {
       const entries = await media.readRecord(patientIdFor(chatId));
@@ -172,11 +177,15 @@ ${lines.join('\n\n')}`);
       const fresh = entries.filter((e) => e.kind === 'doctor_note' && e.createdAt > seen);
       if (!fresh.length) continue;
       watched.set(chatId, fresh[fresh.length - 1].createdAt);
-      for (const e of fresh) await say(chatId, `🩺 Message from your doctor:
+      for (const e of fresh) {
+        if (alreadySent(chatId, String(e.text))) continue;
+        markSent(chatId, e.text);
+        await say(chatId, `🩺 Message from your doctor:
 
 ${String(e.text).slice(0, 800)}
 
 Send /record to see your full record.`);
+      }
     }
   }
   const watch = async (chatId) => {
@@ -806,7 +815,12 @@ These are from the clinic directory. Pick any open time below.`);
           const who = doctor || data.doctor || 'Your doctor';
           const next = data.followup && data.followup.status === 'scheduled'
             ? `\n\n📞 We'll call you on ${fmtIST(data.followup.dueAt)} to see how you're doing.` : '';
-          await tg('sendMessage', { chat_id: chatId, text: `📋 ${who}'s instructions from your visit (confirmed by ${who}):\n\n${data.instructions}${next}\n\nIf anything gets worse or you notice a warning sign, call 108 or 112 or go to the nearest emergency department.` });
+          if (alreadySent(chatId, data.instructions)) {
+            if (next) await tg('sendMessage', { chat_id: chatId, text: `${next.trim()} We'll go over ${who}'s instructions above.` });
+          } else {
+            markSent(chatId, data.instructions);
+            await tg('sendMessage', { chat_id: chatId, text: `📋 ${who}'s instructions from your visit (confirmed by ${who}):\n\n${data.instructions}${next}\n\nIf anything gets worse or you notice a warning sign, call 108 or 112 or go to the nearest emergency department.` });
+          }
           console.log(`[telegram] sent post-visit instructions booking=${bookingId}`);
           return;
         }
