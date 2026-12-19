@@ -46,6 +46,9 @@ const plan = [
           'The doctor was busy, could not talk privately, did not answer, or no patient details were shared.') },
       { name: 'doctor requests', is_subjective: true, subjective_type: 'text',
         question: "In English, list as a comma-separated list every question or request the doctor asked the clinic team to follow up on (for example 'ask the patient whether they have diabetes'). Answer 'none' if there were none." },
+      // Read by voice/ (GET /briefings/:bookingId) and sent to the patient on Telegram.
+      { name: 'doctor questions', is_subjective: true, subjective_type: 'text',
+        question: "List every question the doctor asked about the patient that the brief did not answer. Rewrite each in simple English as a short question addressed to the patient, one per line, at most 5 (for example 'Have you injured this knee before?' or 'Which medicines are you taking now, and how often?'). Use only what the doctor asked: never add questions of your own, a diagnosis or advice. Answer 'none' if the doctor asked nothing the brief did not answer." },
     ],
   },
 ];

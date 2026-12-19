@@ -38,7 +38,8 @@ are matched ignoring case and spaces:
 
 When the doctor asks something on the briefing call that the brief does not
 answer, the agent says it will ask the patient, and reads the questions back
-before hanging up. Add this in the Briefing agent's Extractions tab:
+before hanging up. `node --env-file=voice/.env voice/scripts/setup-extractions.js`
+creates this on the Briefing agent (safe to rerun):
 
 - `doctor questions`: every question the doctor asked about the patient that
   the brief could not answer, rewritten as a short, plain-language question
