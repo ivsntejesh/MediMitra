@@ -65,19 +65,10 @@ function start({ port, aiEnabled }) {
         return;
       }
       if (!text) return;
-      if (text === '/start' || text === '/restart' || text === '/new' || !sessions.has(chatId)) {
-        const old = sessions.get(chatId);
-        if (old) old.stop();
-        const s = new Session(chatId);
-        sessions.set(chatId, s);
-        s.run().catch((e) => {
-          if (!(e instanceof Stopped)) {
-            console.error('[telegram] session error', e);
-            s.send('Something went wrong. Send /start to begin again.').catch(() => {});
-          }
-        });
+      const cur = sessions.get(chatId);
+      if (text === '/start' || text === '/restart' || text === '/new' || !cur || cur.finished) {
+        startSession(chatId);
         return; // greeting asks for the concern
-
       }
       sessions.get(chatId).onText(text);
     } else if (u.callback_query) {
@@ -87,6 +78,19 @@ function start({ port, aiEnabled }) {
       const s = sessions.get(chatId);
       if (s) s.onButton(q.data, q.message.message_id);
     }
+  }
+
+  function startSession(chatId) {
+    const old = sessions.get(chatId);
+    if (old) old.stop();
+    const s = new Session(chatId);
+    sessions.set(chatId, s);
+    s.run().catch((e) => {
+      if (!(e instanceof Stopped)) {
+        console.error('[telegram] session error', e);
+        s.send('Something went wrong. Send /start to begin again.').catch(() => {});
+      }
+    }).finally(() => { if (sessions.get(chatId) === s) s.finished = true; });
   }
 
   class Session {
@@ -263,9 +267,13 @@ function start({ port, aiEnabled }) {
       const contacts = (r.ok && Array.isArray(r.data.contacts) ? r.data.contacts : null)
         || [{ label: 'Ambulance (108)', tel: '108' }, { label: 'Emergency (112)', tel: '112' }];
       const lines = contacts.slice(0, 4).map((c) => `📞 ${c.label}: ${c.tel}`).join('\n');
-      await this.send(`⚠️ This could be an emergency. Call an ambulance or go to the nearest emergency department now. I have stopped booking so you are not delayed.\n\n${lines}`);
-      this.stopped = true;
-      return true;
+      const v = await this.choose(`⚠️ This could be an emergency. Call an ambulance or go to the nearest emergency department now. I have paused booking so you are not delayed.\n\n${lines}\n\nIf this is not an emergency, tap Continue.`, [
+        { label: '✅ Not an emergency, continue', value: 'go' },
+        { label: '🔁 Start over', value: 'restart' },
+      ]);
+      if (v === 'go') { this.flagCleared = true; await this.bot('OK, let\'s carry on.'); return false; }
+      setImmediate(() => startSession(this.chatId));
+      throw new Stopped();
     }
 
     // "Call me later": Cal.com callback slot via B; B's agent calls then with this chat's context.
@@ -320,14 +328,17 @@ function start({ port, aiEnabled }) {
       return { result: { summary: this.details || `${this.concern}.`, unknowns: [] } };
     }
 
-    async followUps(stage, max, scripted) {
+    // callSummary: set after a call. It was already screened, so an AI red flag
+    // only counts once the patient has said something new here.
+    async followUps(stage, max, scripted, callSummary) {
       let asked = 0;
       const lang = stage === 'text' ? this.language : 'en';
+      const flagged = (d) => d.redFlag && !this.flagCleared && (!callSummary || asked > 0);
       for (let i = 0; i < max; i++) {
         let q;
         if (aiEnabled()) {
-          const d = await this.aiCall('/ai/next', { concern: this.concern, turns: this.turns, language: lang, stage });
-          if (d.redFlag) return this.redFlagStop('', true);
+          const d = await this.aiCall('/ai/next', { concern: this.concern, turns: this.turns, language: lang, stage, callSummary });
+          if (flagged(d) && await this.redFlagStop('', true)) return true;
           if (d.done || !d.question) break;
           q = { q: d.question, chips: d.quickReplies || [] };
         } else {
@@ -341,8 +352,8 @@ function start({ port, aiEnabled }) {
         if (await this.redFlagStop(a)) return true;
       }
       if (aiEnabled() && asked >= max) {
-        const d = await this.aiCall('/ai/next', { concern: this.concern, turns: this.turns, language: lang, stage });
-        if (d.redFlag) return this.redFlagStop('', true);
+        const d = await this.aiCall('/ai/next', { concern: this.concern, turns: this.turns, language: lang, stage, callSummary });
+        if (flagged(d) && await this.redFlagStop('', true)) return true;
       }
       return false;
     }
@@ -351,10 +362,10 @@ function start({ port, aiEnabled }) {
       return this.turns.map((t) => t.a.trim().replace(/[.\s]+$/, '')).filter(Boolean).join('. ');
     }
 
-    async draftDetails() {
-      if (!aiEnabled()) return this.answersSoFar();
-      const d = await this.aiCall('/ai/summary', { concern: this.concern, turns: this.turns });
-      return d.summary || this.answersSoFar();
+    async draftDetails(callSummary) {
+      if (!aiEnabled()) return [callSummary, this.answersSoFar()].filter(Boolean).join(' ');
+      const d = await this.aiCall('/ai/summary', { concern: this.concern, turns: this.turns, callSummary });
+      return d.summary || [callSummary, this.answersSoFar()].filter(Boolean).join(' ');
     }
 
     intakeBody(consent) {
@@ -429,6 +440,7 @@ function start({ port, aiEnabled }) {
         ]);
         if (v === 'ok') return { summary, unknowns };
         const fixed = await this.ask('Send the corrected summary in one message (for example change left to right).');
+        await this.redFlagStop(fixed); // typed by the patient, so screen it
         if (fixed.trim()) summary = fixed.trim();
       }
     }
@@ -517,7 +529,7 @@ function start({ port, aiEnabled }) {
     async afterCall(result) {
       let r = result;
       for (;;) {
-        if (r.possibleEmergency) { await this.redFlagStop('', true); return null; }
+        if (r.possibleEmergency && !this.flagCleared && await this.redFlagStop('', true)) return null;
         if (r.booking && r.booking.bookingId) {
           const b = r.booking;
           await this.send(`📞 Call summary\n\n📝 ${r.summary}\n\n✅ Booked during the call\nDoctor: ${b.doctor || 'Your doctor'}${b.startsAt ? `\nWhen: ${fmtIST(b.startsAt)}` : ''}\nBooking: ${b.bookingId}\n\nSend /start for a new request.`);
@@ -533,15 +545,16 @@ function start({ port, aiEnabled }) {
           { label: '👋 That\'s all for now', value: 'done' },
         ]);
         if (v === 'book') return { summary: r.summary, unknowns: r.unknowns || [] };
-        if (v === 'emergency') { await this.redFlagStop('', true); return null; }
+        if (v === 'emergency') { this.flagCleared = false; if (await this.redFlagStop('', true)) return null; }
         if (v === 'done') { await this.send('Thanks. Your summary is saved for the clinic. Send /start whenever you want to book.'); return null; }
         if (v === 'fix') {
           const fixed = await this.ask('Send the corrected summary in one message (for example change left to right).');
+          await this.redFlagStop(fixed); // typed by the patient, so screen it
           if (fixed.trim()) r = { ...r, summary: fixed.trim() };
         } else if (v === 'more') {
-          this.turns.push({ q: 'Call summary', a: r.summary });
-          if (await this.followUps('text', 2, ['What else should the doctor know?'])) return null;
-          r = { ...r, summary: await this.draftDetails() };
+          const before = this.turns.length;
+          if (await this.followUps('text', 2, ['What else should the doctor know?'], r.summary)) return null;
+          if (this.turns.length > before) r = { ...r, summary: await this.draftDetails(r.summary) };
         } else if (v === 'again') {
           this.intakeId = this.intakeId.replace(/-r\d+$/, '') + '-r' + (++this.recalls);
           this.details = r.summary;

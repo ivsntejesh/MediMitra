@@ -25,7 +25,7 @@ Hard rules:
 - Only use facts the patient actually gave. Never invent details.
 - If anything suggests an emergency (chest pain, trouble breathing, fainting, heavy bleeding, stroke signs, self-harm), set redFlag true.`;
 
-function nextPrompt({ concern, turns, language, stage }) {
+function nextPrompt({ concern, turns, language, stage, callSummary }) {
   const lang = LANG[language] || 'English';
   const goal = stage === 'text'
     ? 'Goal: the patient is continuing in chat instead of a call. Find the single most useful missing fact for the doctor.'
@@ -43,18 +43,18 @@ Fill the JSON fields in order. Decide "redFlag" first. First list in "known" eve
 ${doneRule}
 Quick replies must directly answer the question.
 To ask about impact, use the meaning "What does it stop you from doing?" (translated naturally), never "What stops you from doing now?".
-Return only JSON: {"redFlag": boolean, "known": string[] (short, English), "missing": string[] (short, English, max 3), "question": string, "quickReplies": string[] (2 to 4, each under 5 words), "done": boolean}
+${callSummary ? 'The patient already had a call. "callSummary" is what that call recorded, and it was already screened for emergencies. Use it only as known facts. Set redFlag only for something new the patient says in "conversation", never because of callSummary, the concern or anything still unknown.\n' : ''}Return only JSON: {"redFlag": boolean, "known": string[] (short, English), "missing": string[] (short, English, max 3), "question": string, "quickReplies": string[] (2 to 4, each under 5 words), "done": boolean}
 Language: "known" and "missing" are in English, but "question" and "quickReplies" MUST be in ${lang}, in its own script, even when the patient wrote in English.`;
   return [
     { role: 'system', content: system },
-    { role: 'user', content: JSON.stringify({ concern, conversation: turns }) },
+    { role: 'user', content: JSON.stringify(callSummary ? { concern, callSummary, conversation: turns } : { concern, conversation: turns }) },
   ];
 }
 
-function summaryPrompt({ concern, turns }) {
+function summaryPrompt({ concern, turns, callSummary }) {
   return [
-    { role: 'system', content: `${RULES}\nWrite a handoff for the doctor and for the clinic's voice assistant, in English, using only what the patient said.\nReturn only JSON: {"summary": string (one or two short sentences, third person, e.g. "Right knee pain since Saturday, worse on stairs."), "unknowns": string[] (important facts not yet known, e.g. "Medicines", max 4)}` },
-    { role: 'user', content: JSON.stringify({ concern, conversation: turns }) },
+    { role: 'system', content: `${RULES}\nWrite a handoff for the doctor and for the clinic's voice assistant, in English, using only what the patient said${callSummary ? ' plus the earlier call summary in "callSummary"; merge them into one summary' : ''}.\nReturn only JSON: {"summary": string (one or two short sentences, third person, e.g. "Right knee pain since Saturday, worse on stairs."), "unknowns": string[] (important facts not yet known, e.g. "Medicines", max 4)}` },
+    { role: 'user', content: JSON.stringify(callSummary ? { concern, callSummary, conversation: turns } : { concern, conversation: turns }) },
   ];
 }
 
@@ -105,7 +105,7 @@ module.exports = function aiRouter() {
 
   r.post('/next', async (req, res) => {
     const body = req.body || {};
-    const input = { concern: str(body.concern, 300), turns: cleanTurns(body.turns), language: str(body.language, 5) || 'en', stage: body.stage === 'text' ? 'text' : 'first' };
+    const input = { concern: str(body.concern, 300), turns: cleanTurns(body.turns), language: str(body.language, 5) || 'en', stage: body.stage === 'text' ? 'text' : 'first', callSummary: str(body.callSummary, 1000) };
     if (!input.concern) return res.status(400).json({ error: 'invalid_input' });
     const t0 = Date.now();
     try {
@@ -128,7 +128,7 @@ module.exports = function aiRouter() {
 
   r.post('/summary', async (req, res) => {
     const body = req.body || {};
-    const input = { concern: str(body.concern, 300), turns: cleanTurns(body.turns) };
+    const input = { concern: str(body.concern, 300), turns: cleanTurns(body.turns), callSummary: str(body.callSummary, 1000) };
     if (!input.concern) return res.status(400).json({ error: 'invalid_input' });
     const t0 = Date.now();
     try {

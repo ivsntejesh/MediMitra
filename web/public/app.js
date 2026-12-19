@@ -215,6 +215,7 @@ async function main() {
   }
 
   const confirmed = await reviewSummary(result);
+  if (confirmed.summary !== result.summary && await redFlagStop(confirmed.summary)) return; // patient edited it, so screen it
   await bookSlot(confirmed);
 }
 
@@ -236,13 +237,16 @@ async function aiCall(path, body, waitText) {
 // useful next question and quick replies from everything said so far.
 // Scripted questions are used only when no AI key is configured.
 // Returns true if the flow was stopped for a possible emergency.
-async function followUps(stage, max, scripted) {
+// callSummary: set after a call. It was already screened, so an AI red flag
+// only counts once the patient has said something new here.
+async function followUps(stage, max, scripted, callSummary) {
   let asked = 0;
+  const flagged = (d) => d.redFlag && (!callSummary || asked > 0);
   for (let i = 0; i < max; i++) {
     let q = null;
     if (state.ai) {
-      const d = await aiCall('/ai/next', { concern: state.concern, turns: state.turns, language: stage === 'text' ? state.language : 'en', stage }, '…');
-      if (d.redFlag) return redFlagStop('', true);
+      const d = await aiCall('/ai/next', { concern: state.concern, turns: state.turns, language: stage === 'text' ? state.language : 'en', stage, callSummary }, '…');
+      if (flagged(d)) return redFlagStop('', true);
       if (d.done || !d.question) break;
       q = { q: d.question, chips: d.quickReplies || [] };
     } else {
@@ -259,8 +263,8 @@ async function followUps(stage, max, scripted) {
   // Hit the question cap: one more AI pass so an emergency in the last answer
   // (in any language, not just the English keywords) still stops booking.
   if (state.ai && asked >= max) {
-    const d = await aiCall('/ai/next', { concern: state.concern, turns: state.turns, language: stage === 'text' ? state.language : 'en', stage }, '…');
-    if (d.redFlag) return redFlagStop('', true);
+    const d = await aiCall('/ai/next', { concern: state.concern, turns: state.turns, language: stage === 'text' ? state.language : 'en', stage, callSummary }, '…');
+    if (flagged(d)) return redFlagStop('', true);
   }
   return false;
 }
@@ -278,10 +282,11 @@ function answersSoFar() {
 
 // Short handoff for the call (and B's text intake): AI draft, or the
 // patient's own answers joined when no AI key is configured. Never invented.
-async function draftDetails() {
-  if (!state.ai) return answersSoFar();
-  const d = await aiCall('/ai/summary', { concern: state.concern, turns: state.turns }, 'Getting your details ready…');
-  return d.summary || answersSoFar();
+async function draftDetails(callSummary) {
+  const own = () => [callSummary, answersSoFar()].filter(Boolean).join(' ');
+  if (!state.ai) return own();
+  const d = await aiCall('/ai/summary', { concern: state.concern, turns: state.turns, callSummary }, 'Getting your details ready…');
+  return d.summary || own();
 }
 
 async function redFlagStop(text, force) {
@@ -490,11 +495,12 @@ async function afterCall(result) {
     if (v === 'fix') {
       bot('Send the corrected summary in one message (for example change left to right).');
       const fixed = await ask('Corrected summary');
+      if (await redFlagStop(fixed)) return null;
       if (fixed.trim()) r = { ...r, summary: fixed.trim() };
     } else if (v === 'more') {
-      state.turns.push({ q: 'Call summary', a: r.summary });
-      if (await followUps('text', 2, [{ q: 'What else should the doctor know?', hint: '' }])) return null;
-      r = { ...r, summary: await draftDetails() };
+      const before = state.turns.length;
+      if (await followUps('text', 2, [{ q: 'What else should the doctor know?', hint: '' }], r.summary)) return null;
+      if (state.turns.length > before) r = { ...r, summary: await draftDetails(r.summary) };
     } else if (v === 'again') {
       state.intakeId = state.intakeId.replace(/-r\d+$/, '') + '-r' + (++recalls);
       state.details = r.summary;
