@@ -123,6 +123,45 @@ export function clinic({now=Date.now, slots=calendar(now()), schedule=setTimeout
         try { return reply(200,await (b.patientId?memory.forPatient(b.patientId):memory).doctorContext(bearer)) }
         catch { return error(403,'doctor_access_denied') }
       }
+      // Confirmed intake summaries, booked or not, for the doctor page.
+      if(route==='POST /recent-intakes' || /^POST \/intakes\/[\w-]+\/(briefing-result|visit-notes|visit-notes-result)$/.test(route)) {
+        const bearer=req.headers.authorization?.match(/^Bearer (.+)$/)?.[1]
+        if(!bearer) return error(401,'doctor_credential_required')
+        if(!process.env.MEMORY_URL) return error(503,'memory_unavailable')
+        const memoryCall=async(path,data)=>{
+          const r=await fetch(process.env.MEMORY_URL+path,{method:'POST',redirect:'error',signal:AbortSignal.timeout(5000),
+            headers:{'Content-Type':'application/json',Authorization:'Bearer '+bearer},body:JSON.stringify(data)})
+          const out=await r.json().catch(()=>({}))
+          if(!r.ok) throw Object.assign(Error(out.error||'memory_unavailable'),{status:r.status===403?403:503})
+          return out
+        }
+        try {
+          const recent=await memoryCall('/v1/recent-intakes',{hours:72,limit:30})
+          if(route==='POST /recent-intakes') return reply(200,recent)
+          const [,intakeId,action]=route.match(/^POST \/intakes\/([\w-]+)\/([\w-]+)$/)
+          const intake=recent.intakes.find(i=>i.intakeId===intakeId)
+          if(!intake) return error(404,'intake_missing')
+          const secret=env.DOCTOR_CALL_SECRET
+          const voiceCall=async(method,path,data)=>{
+            const r=await fetch(voice+path,{method,redirect:'error',signal:AbortSignal.timeout(12000),
+              headers:{'Content-Type':'application/json',...(secret?{Authorization:'Bearer '+secret}:{})},body:data&&JSON.stringify(data)})
+            const out=await r.json().catch(()=>({}))
+            return {status:r.status,body:out}
+          }
+          if(action==='briefing-result') {
+            const r=await voiceCall('GET','/briefings/intake-'+intakeId)
+            return reply(200,r.status===404?{status:'not_started'}:r.body)
+          }
+          if(action==='visit-notes-result') {
+            const r=await voiceCall('GET','/debriefs/visit-'+intakeId)
+            return reply(200,r.status===404?{status:'not_started'}:r.body)
+          }
+          const brief=('Visit notes for the patient who confirmed this summary: '+intake.summary).slice(0,1000)
+          const r=await voiceCall('POST','/debriefs',{bookingId:'visit-'+intakeId,intakeId,patientId:intake.patientId,
+            language:['en','hi','kn','ta','te'].includes(intake.language)?intake.language:'en',brief,concern:intake.summary.slice(0,1000)})
+          return r.status<300?reply(200,r.body):error(r.status,r.body.error||'voice_unavailable')
+        } catch(err) { return error(err.status||503,err.message||'unavailable') }
+      }
       const doctorCall=route.match(/^POST \/(bookings|matched-bookings)\/([\w-]+)\/(brief|debrief|briefing-result|debrief-result)$/)
       if(doctorCall) {
         try {return reply(200,await calls.handle(req,doctorCall))}

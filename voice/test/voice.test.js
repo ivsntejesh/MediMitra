@@ -498,7 +498,7 @@ test('mock debrief completes with labelled sample instructions', async (t) => {
   await new Promise(r => setTimeout(r, 30));
   const r = (await send('GET', '/debriefs/b1')).data;
   assert.equal(r.status, 'complete');
-  assert.match(r.instructions, /^Simulated debrief/);
+  assert.match(r.instructions, /^Simulated visit notes/);
   assert.equal(r.followup.reason, 'memory_not_configured');
 });
 
@@ -586,4 +586,52 @@ test('unknown doctor dial outcome and voicemail never send instructions or redia
   assert.equal(result.instructions,undefined);
   assert.equal(m.posts.length,0);
   assert.equal(f.calls.filter(c=>c.url===BOLNA+'/call').length,2);
+});
+
+test('confirmed Telegram summary briefs the doctor once, and the call-end brief waits for it', async (t) => {
+  const f = fakes();
+  const { send, tick } = await start(t, { env: liveEnv, fetcher: f.fetcher });
+  await send('POST', '/intakes', { ...intake, channel: 'telegram' });
+  Object.assign(f.executions.get('exec-1'), completed({ Intake: {
+    summary: { subjective: 'Right knee pain since Saturday.' }, 'possible emergency': { objective: 'No' } } }));
+  assert.equal((await send('GET', '/intakes/i1')).data.status, 'complete');
+  await new Promise(res => setImmediate(res));
+  assert.equal(briefingCalls(f).length, 0, 'no brief before the patient confirms');
+  const body = { intakeId: 'i1', patientId: 'tg-0123456789abcdef', summary: 'Left knee pain since Saturday.', unknowns: ['Medicines'], language: 'kn', patientName: 'Asha' };
+  const r = await send('POST', '/handoffs', body);
+  assert.equal(r.status, 202);
+  assert.deepEqual(r.data, { bookingId: 'intake-i1', status: 'queued', mode: 'live' });
+  await send('POST', '/handoffs', body);
+  const calls = briefingCalls(f);
+  assert.equal(calls.length, 1, 'send once per intake');
+  assert.equal(calls[0].body.recipient_phone_number, '+912222222222');
+  assert.equal(calls[0].body.user_data.brief, 'Patient Asha confirmed this summary: Left knee pain since Saturday. Still unknown: Medicines. No visit is booked yet. Patient prefers Kannada.');
+  tick(20000);
+  assert.equal((await send('GET', '/briefings/intake-i1')).data.status, 'pending');
+});
+
+test('CALL_ONLY_TO blocks calls to any other number', async (t) => {
+  const f = fakes();
+  const { send } = await start(t, { env: { ...liveEnv, CALL_ONLY_TO: '+911111111111' }, fetcher: f.fetcher });
+  const r = await send('POST', '/handoffs', { intakeId: 'i9', summary: 'Knee pain.' });
+  assert.equal(r.status, 502);
+  assert.equal(r.data.error, 'number_not_in_CALL_ONLY_TO');
+  assert.equal(f.calls.filter(c => c.url === BOLNA + '/call').length, 0);
+  assert.equal((await send('POST', '/intakes', intake)).status, 202, 'the allowed patient number still works');
+});
+
+test('FOLLOWUP_DAY_MINUTES shortens the follow-up for demos', async (t) => {
+  const posted = [];
+  const fetcher = async (url, options = {}) => {
+    posted.push({ url, body: JSON.parse(options.body) });
+    return json(200, { id: 'job-1', dueAt: JSON.parse(options.body).dueAt });
+  };
+  const { send } = await start(t, { env: { FOLLOWUP_DAY_MINUTES: '2', MEMORY_URL: 'http://memory.test', DOCTOR_MEMORY_TOKEN: 'd' }, fetcher });
+  await send('POST', '/debriefs', { bookingId: 'visit-i1', intakeId: 'i1', patientId: 'tg-0123456789abcdef', language: 'en', brief: 'Visit notes.' });
+  await new Promise(r => setTimeout(r, 30));
+  const d = (await send('GET', '/debriefs/visit-i1')).data;
+  assert.equal(d.status, 'complete');
+  assert.equal(d.followup.status, 'scheduled');
+  assert.equal(posted[0].url, 'http://memory.test/v1/followups');
+  assert.equal(Date.parse(posted[0].body.dueAt), 1_000_000 + 3 * 2 * 60000, '3 days x 2 minutes');
 });

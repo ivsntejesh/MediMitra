@@ -68,5 +68,26 @@ export function openStore(path) {
       : db.prepare('SELECT * FROM entries e WHERE patient_id=? AND encounter_id=? AND NOT EXISTS (SELECT 1 FROM entries c WHERE c.supersedes=e.entry_id) ORDER BY seq DESC LIMIT ?').all(patientId,encounterId,limit)
     return {patientId, entries:rows.reverse().map(unpack)}
   }
-  return {append, context, close:()=>db.close()}
+  // Patient-confirmed intake summaries across the patients this doctor may
+  // see, newest first, one per encounter. Booked or not.
+  function recentIntakes(actor, {hours = 72, limit = 30} = {}) {
+    if (actor?.role !== 'doctor') fail(403,'doctor_required')
+    if (!Number.isFinite(hours) || hours <= 0 || hours > 24*30 || !Number.isInteger(limit) || limit < 1 || limit > 100) fail(400,'invalid_input')
+    const since = new Date(Date.now() - hours*3600e3).toISOString()
+    const rows = db.prepare(`SELECT * FROM entries e WHERE kind='patient_report' AND source='telegram' AND encounter_id IS NOT NULL
+      AND body LIKE 'Patient-confirmed summary: %' AND created_at>=? AND NOT EXISTS (SELECT 1 FROM entries c WHERE c.supersedes=e.entry_id)
+      ORDER BY seq DESC LIMIT 500`).all(since)
+    const seen = new Set(), out = []
+    for (const r of rows) {
+      const k = r.patient_id + '\n' + r.encounter_id
+      if (seen.has(k) || !patientAllowed(actor, r.patient_id)) continue
+      seen.add(k)
+      out.push({patientId:r.patient_id, intakeId:r.encounter_id, confirmedAt:r.created_at,
+        summary:r.body.slice('Patient-confirmed summary: '.length),
+        entries:context(actor,{patientId:r.patient_id, encounterId:r.encounter_id, limit:50}).entries})
+      if (out.length >= limit) break
+    }
+    return {intakes:out}
+  }
+  return {append, context, recentIntakes, close:()=>db.close()}
 }

@@ -25,10 +25,11 @@ function empty(target,kind,title,description){
 }
 function renderList(){
   const now=Date.now(),today=dayKey(now),filter=$('filter').value,q=$('search').value.trim().toLowerCase()
-  const upcoming=state.visits.filter(v=>Date.parse(v.startsAt)>now)
+  const booked=state.visits.filter(v=>v.kind!=='intake')
+  const upcoming=booked.filter(v=>Date.parse(v.startsAt)>now)
   $('upcoming').textContent=state.token?upcoming.length:'—'
-  $('confirmed').textContent=state.token?state.visits.length:'—'
-  $('today-count').textContent=state.token?state.visits.filter(v=>dayKey(v.startsAt)===today).length:'—'
+  $('confirmed').textContent=state.token?booked.length:'—'
+  $('today-count').textContent=state.token?booked.filter(v=>dayKey(v.startsAt)===today).length:'—'
   const shown=state.visits.filter(v=>(filter==='all'||(filter==='today'?dayKey(v.startsAt)===today:Date.parse(v.startsAt)>now)) &&
     [v.doctorName,patient(v),v.bookingId,v.intakeId].some(x=>String(x||'').toLowerCase().includes(q)))
   const list=$('list');list.replaceChildren()
@@ -129,6 +130,7 @@ function visitCalls(panel,v,path,refreshHistory) {
 function renderDetail(v){
   const panel=$('detail');panel.replaceChildren()
   if(!v){empty(panel,'file','Select an appointment','Choose a visit to review its history and record a consultation note.');return}
+  if(v.kind==='intake'){renderIntake(panel,v);return}
   const top=el('div','detail-top');top.append(el('div','eyebrow','PATIENT HANDOFF'),el('span','badge','Confirmed'))
   panel.append(top,el('h2','detail-title','Patient '+patient(v)))
   const meta=el('div','detail-meta');meta.append(icon('calendar'),document.createTextNode(v.doctorName+' · '+date(v.startsAt)+' · '+time(v.startsAt)))
@@ -198,10 +200,68 @@ function renderDetail(v){
   }
 }
 async function fetchWorkspace(token,patientId){
-  const [matched,legacy]=await Promise.all([post('matched-bookings/list',{patientId:patientId||undefined},token),post('workspace/legacy',{patientId:patientId||undefined},token)])
-  return [...matched.bookings.map(b=>({...b,kind:'matched',key:'m-'+b.bookingId})),
+  const [matched,legacy,recent]=await Promise.all([post('matched-bookings/list',{patientId:patientId||undefined},token),post('workspace/legacy',{patientId:patientId||undefined},token),
+    post('recent-intakes',{},token).catch(()=>({intakes:[]}))])
+  const visits=[...matched.bookings.map(b=>({...b,kind:'matched',key:'m-'+b.bookingId})),
     ...legacy.bookings.map(b=>({...b,doctorName:b.doctor,kind:'legacy',key:'l-'+b.bookingId}))]
     .sort((a,b)=>Date.parse(a.startsAt)-Date.parse(b.startsAt))
+  // Confirmed intake summaries that have no booking yet, newest first.
+  const booked=new Set(visits.map(v=>String(v.intakeId||'').replace(/-r\d+$/,'')))
+  const intakes=(recent.intakes||[]).filter(i=>!booked.has(i.intakeId) && (!patientId || i.patientId===patientId))
+    .map(i=>({...i,kind:'intake',key:'i-'+i.intakeId,startsAt:i.confirmedAt,doctorName:'Not booked yet'}))
+  return [...intakes,...visits]
+}
+function intakeCalls(panel,v){
+  const box=el('div','visit-calls')
+  const before=el('p','muted','Briefing call · checking…'),after=el('p','muted'),outcome=el('div','history-entry')
+  const notes=el('button','primary','Call me for visit notes'),messages=el('div','feedback'),actions=el('div','note-actions')
+  outcome.hidden=true;actions.append(notes)
+  box.append(el('div','section-title','Doctor calls'),before,after,outcome,actions,messages)
+  panel.append(box)
+  let timer,busy=false
+  const base='intakes/'+v.intakeId
+  const labels={not_started:'Not requested yet. Tap the button or send /callback in the doctor Telegram chat.',pending:'Waiting for the doctor to confirm',
+    dispatching:'Calling the doctor…',saving:'Saving the confirmed notes…',needs_review:'Review required. Nothing was shared.',
+    failed:'Call failed. Check the call record.',complete:'Confirmed and saved'}
+  async function check(start){
+    if(busy || !box.isConnected) return
+    busy=true;clearTimeout(timer)
+    try{
+      if(start){notes.disabled=true;messages.textContent='Requesting call…'
+        const r=await post(base+'/visit-notes',{patientId:v.patientId})
+        messages.textContent=r.status==='simulated'?'Simulated call. No phone will ring.':'Calling you for visit notes.'}
+      const [b,d]=await Promise.all([post(base+'/briefing-result',{patientId:v.patientId}),post(base+'/visit-notes-result',{patientId:v.patientId})])
+      if(!box.isConnected) return
+      before.textContent='Briefing call · '+(b.status==='not_started'?'not placed':b.status==='complete'?(b.delivered===false?'delivery unconfirmed':'done'):b.status)
+      if(b.questions?.length) before.append(el('p','','Your questions for the patient: '+b.questions.join(' ')))
+      after.textContent='Visit notes · '+(labels[d.status]||d.status)
+      notes.hidden=d.status!=='not_started' && d.status!=='failed';notes.disabled=false
+      if(d.status==='complete'){
+        outcome.hidden=false;outcome.textContent=d.instructions
+        if(d.followup?.status==='scheduled') outcome.append(el('p','muted','Patient check-in (call and Telegram) on '+date(d.followup.dueAt)+' at '+time(d.followup.dueAt)))
+        messages.textContent='';return
+      }
+      if(d.error) messages.textContent=d.error.replaceAll('_',' ')
+      timer=setTimeout(()=>check(),['pending','dispatching','saving'].includes(d.status) || b.status==='pending'?5000:15000)
+    }catch(err){messages.textContent='Unable to check the calls. '+err.message.replaceAll('_',' ');notes.disabled=false;timer=setTimeout(()=>check(),10000)}
+    finally{busy=false}
+  }
+  notes.onclick=()=>check(true)
+  check()
+}
+function renderIntake(panel,v){
+  const top=el('div','detail-top');top.append(el('div','eyebrow','NEW PATIENT SUMMARY'),el('span','badge','Not booked'))
+  panel.append(top,el('h2','detail-title','Patient '+patient(v)))
+  const meta=el('div','detail-meta');meta.append(icon('clock'),document.createTextNode('Confirmed by the patient · '+date(v.confirmedAt)+' · '+time(v.confirmedAt)))
+  panel.append(meta,el('div','divider'),el('div','section-title','Patient-confirmed summary'),el('div','history-entry',v.summary),
+    el('p','muted','Intake '+v.intakeId))
+  intakeCalls(panel,v)
+  panel.append(el('div','divider'),el('div','section-title','This intake on the shared record'))
+  for(const entry of v.entries||[]){
+    const item=el('div','history-entry')
+    item.append(el('small','',(entry.kind==='doctor_note'?'doctor note':entry.source)+' · '+date(entry.createdAt)+' '+time(entry.createdAt)),document.createTextNode(entry.text))
+    panel.append(item)
+  }
 }
 async function reload(showError=true){
   if(!state.token){renderList();return}
@@ -212,7 +272,7 @@ async function reload(showError=true){
     const prior=state.visits.find(v=>v.key===state.selected)
     state.visits=visits
     const selected=visits.find(v=>v.key===state.selected)
-    if(selected && prior?.summary!==selected.summary) renderDetail(selected)
+    if(selected && (prior?.summary!==selected.summary || (selected.kind==='intake' && prior?.entries?.length!==selected.entries?.length))) renderDetail(selected)
     if(!visits.some(v=>v.key===state.selected)){
       state.selected=visits[0]?.key??null;renderDetail(visits[0])
     }

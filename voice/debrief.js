@@ -76,7 +76,11 @@ function debriefs(app,{env,live,bolna,fetcher=fetch,now=Date.now,log=console,moc
     else if(!result.confirmed || !result.instructions || result.instructions.length>4000)
       Object.assign(e,{status:'needs_review',error:'doctor_review_required'})
     else {
-      const dueAt=result.followupDueAt || (result.followupInDays ? dueAfter(result.followupInDays,Date.parse(e.startsAt)||now()) : null)
+      // FOLLOWUP_DAY_MINUTES (demo only) turns "in 3 days" into 3 x N minutes from now.
+      const dayMinutes=Number(env.FOLLOWUP_DAY_MINUTES)
+      const dueAt=result.followupDueAt && !(dayMinutes>0) ? result.followupDueAt : !result.followupInDays ? null :
+        dayMinutes>0 ? new Date(now()+result.followupInDays*dayMinutes*60000).toISOString() :
+        dueAfter(result.followupInDays,Date.parse(e.startsAt)||now())
       // Checkpoint the confirmed read-back before saving it. A temporary
       // memory outage must retry the write, never the call.
       e.status='saving'
@@ -98,8 +102,8 @@ function debriefs(app,{env,live,bolna,fetcher=fetch,now=Date.now,log=console,moc
       try {
         if(e.status==='saving') {await record(e);save();return}
         if(!live) {
-          await settle(e,{state:'complete',confirmed:true,followupInDays:7,
-            instructions:'Simulated debrief (not real medical advice): the doctor reviewed the visit and requested a check-in in 7 days.'})
+          await settle(e,{state:'complete',confirmed:true,followupInDays:3,
+            instructions:'Simulated visit notes (mock mode, not real medical advice): the doctor reviewed the visit and asked for a check-in in 3 days.'})
         } else if(e.executionId) {
           const result=interpretDebrief(await bolna.getExecution(e.executionId))
           if(result.state==='pending' && now()-e.startedAt>15*60000)
