@@ -71,6 +71,19 @@ function renderDetail(v){
   panel.append(el('div','section-title','Visit details'),el('p','muted','Intake '+v.intakeId+' · Booking '+v.bookingId))
   if(v.summary)panel.append(el('div','history-entry',v.summary))
   if(v.unknowns?.length)panel.append(el('p','muted','To clarify: '+v.unknowns.join(', ')))
+  if(v.kind!=='matched'){
+    const briefing=el('div','muted','Checking doctor briefing…')
+    panel.append(el('div','section-title','Doctor briefing'),briefing)
+    const refreshBriefing=async()=>{
+      try{
+        const result=await post('bookings/'+v.bookingId+'/briefing-result')
+        briefing.textContent='Status: '+result.status+(result.delivered===true?' · Delivered':result.delivered===false?' · Delivery unconfirmed':'')
+        if(result.doctorRequests) briefing.append(el('p','',typeof result.doctorRequests==='string'?result.doctorRequests:JSON.stringify(result.doctorRequests)))
+        if(result.status==='pending' && briefing.isConnected) setTimeout(refreshBriefing,5000)
+      }catch{briefing.textContent='Briefing result unavailable. Refresh to retry.'}
+    }
+    refreshBriefing()
+  }
   panel.append(el('div','divider'),el('div','section-title','Shared patient history'))
   const history=el('div');panel.append(history)
   history.append(el('p','muted','Loading history…'))

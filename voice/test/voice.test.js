@@ -164,6 +164,20 @@ test('live briefing calls the doctor once per booking with booking_id and brief'
   assert.deepEqual(posts[0].body, { agent_id: 'briefing-agent', recipient_phone_number: '+912222222222', user_data: { booking_id: 'b1', brief: 'Right knee pain.' } });
 });
 
+test('briefing result reports completed Bolna extractions for the booking', async(t)=>{
+  const f=fakes();
+  const {send}=await start(t,{env:liveEnv,fetcher:f.fetcher});
+  await send('POST','/briefings',{bookingId:'b1',intakeId:'i1',brief:'Test brief'});
+  f.executions.set('exec-1',{status:'completed',extracted_data:{Briefing:{
+    briefing_delivered:{objective:true},doctor_requests:{subjective:'Review notes'}
+  }}});
+  const result=await send('GET','/briefings/b1');
+  assert.equal(result.data.status,'complete');
+  assert.equal(result.data.delivered,true);
+  assert.equal(result.data.doctorRequests,'Review notes');
+  assert.equal((await send('GET','/briefings/missing')).status,404);
+});
+
 test('briefing retries redial after a definite failure but never after an uncertain one', async (t) => {
   const f = fakes();
   const { send } = await start(t, { env: liveEnv, fetcher: f.fetcher });

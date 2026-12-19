@@ -121,6 +121,22 @@ export function clinic({now=Date.now, slots=calendar(now()), schedule=setTimeout
         try { return reply(200,await (b.patientId?memory.forPatient(b.patientId):memory).doctorContext(bearer)) }
         catch { return error(403,'doctor_access_denied') }
       }
+      const briefingRoute=route.match(/^POST \/bookings\/([\w-]+)\/briefing-result$/)
+      if(briefingRoute){
+        const b=bookings.get(briefingRoute[1])
+        if(!b) return error(404,'booking_missing')
+        const bearer=req.headers.authorization?.match(/^Bearer (.+)$/)?.[1]
+        if(!bearer || !memory) return error(401,'doctor_credential_required')
+        try { await (b.patientId?memory.forPatient(b.patientId):memory).doctorContext(bearer) }
+        catch { return error(403,'doctor_access_denied') }
+        try {
+          const response=await fetch(voice+'/briefings/'+b.bookingId,{signal:AbortSignal.timeout(12000)})
+          if(!response.ok) return error(503,'briefing_unavailable')
+          const result=await response.json()
+          if(result.status==='complete') b.briefingResult=result
+          return reply(200,b.briefingResult||result)
+        } catch { return error(503,'briefing_unavailable') }
+      }
       const noteRoute=route.match(/^POST \/bookings\/([\w-]+)\/notes$/)
       if(noteRoute) {
         if(!memory) return error(503,'memory_unavailable')

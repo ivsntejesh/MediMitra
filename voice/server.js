@@ -53,6 +53,21 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
   require('./consultation-report')(app,{env,bolna});
   const intakes = new Map();
   const briefings = new Map();
+  // Persist provider references so result lookup survives a voice restart.
+  const briefingFile=env.BRIEFING_STATE_FILE;
+  const fs=require('node:fs');
+  if(briefingFile && fs.existsSync(briefingFile)){
+    const saved=JSON.parse(fs.readFileSync(briefingFile,'utf8'));
+    for(const [id,entry] of Object.entries(saved)) briefings.set(id,{...entry,call:Promise.resolve()});
+  }
+  function saveBriefings(){
+    if(!briefingFile) return;
+    const saved=Object.fromEntries([...briefings].filter(([,e])=>e.executionId || e.uncertain)
+      .map(([id,e])=>[id,{intakeId:e.intakeId,executionId:e.executionId,uncertain:e.uncertain,result:e.result}]));
+    const temp=briefingFile+'.tmp';
+    fs.writeFileSync(temp,JSON.stringify(saved),{mode:0o600});
+    fs.renameSync(temp,briefingFile);
+  }
   require('./matching-tools.js')(app);
   require('./discovery-tool.js')(app,{env,fetcher});
   require('./book-matched.js')(app,id=>intakes.get(id)?.patientId);
@@ -212,16 +227,16 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
       entry.call = bolna.placeCall({
         agentId: live.briefingAgentId, to: live.doctorPhone, from: live.fromNumber,
         userData: { booking_id: key, brief },
-      }).then(id => { entry.executionId = id; log.log('[voice] briefing call queued', key); }, err => {
-        // A definite rejection allows a retry. If Bolna's answer was lost,
-        // the call may exist, so never redial that key.
+      }).then(id => { entry.executionId = id; saveBriefings(); log.log('[voice] briefing call queued', key); }, err => {
         if (!err.uncertain) briefings.delete(key);
+        else { entry.uncertain=true; saveBriefings(); }
         log.error('[voice] briefing call not started', key, err.message, err.detail || '');
         throw err;
       });
       entry.call.catch(()=>{});
       briefings.set(key, entry);
     }
+    if(entry.uncertain) return Promise.reject(Object.assign(new Error('briefing_status_unknown'),{uncertain:true}));
     return entry.call.then(() => ({ status: 'queued', mode: 'live' }));
   }
   const briefEmergency = (intakeId, brief) => placeBriefing('emergency-' + intakeId, intakeId, brief);
@@ -257,6 +272,25 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
     } catch (err) {
       return res.status(502).json({ error: err.uncertain ? 'briefing_status_unknown' : 'briefing_not_started' });
     }
+  });
+
+  app.get('/briefings/:bookingId', async (req,res)=>{
+    const entry=briefings.get(req.params.bookingId);
+    if(!entry) return res.status(404).json({error:'briefing_missing'});
+    if(!live) return res.json({bookingId:req.params.bookingId,status:'simulated'});
+    if(entry.result) return res.json(entry.result);
+    if(!entry.executionId) return res.json({bookingId:req.params.bookingId,status:'pending'});
+    try {
+      const execution=await bolna.getExecution(entry.executionId);
+      const {extractions}=require('./bolna');
+      const fields=extractions(execution.extracted_data);
+      const failed=['failed','busy','no-answer','stopped','canceled'].includes(execution.status) || execution.answered_by_voice_mail;
+      const result={bookingId:req.params.bookingId,executionId:entry.executionId,
+        status:failed?'failed':execution.status==='completed'?'complete':'pending',
+        delivered:fields.briefing_delivered??null,doctorRequests:fields.doctor_requests??null};
+      if(result.status==='complete' || result.status==='failed'){entry.result=result;saveBriefings()}
+      return res.json(result);
+    } catch { return res.status(503).json({error:'bolna_unavailable'}); }
   });
 
   // Patient-chosen callback slots (Cal.com) dialled by the Bolna agent.
