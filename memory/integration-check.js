@@ -39,12 +39,17 @@ try {
   const voicePort=await freePort(),clinicPort=await freePort()
   const voice='http://127.0.0.1:'+voicePort,clinic='http://127.0.0.1:'+clinicPort
   const env={...process.env,MEMORY_URL:mem,MEMORY_PATIENT_ID:'demo-patient',VOICE_URL:voice,
-    VOICE_CALLBACK_SECRET:'test-callback',CALENDAR_MODE:'seed'}
+    VOICE_CALLBACK_SECRET:'test-callback',VOICE_TOOLS_SECRET:'test-tools',CALENDAR_MODE:'seed'}
   for(const [folder,extra] of [['voice',{PORT:String(voicePort),MEMORY_TOKEN:'demo-voice-token'}],
     ['clinic',{CLINIC_PORT:String(clinicPort),MEMORY_TOKEN:'demo-intake-token'}]]) {
     children.push(spawn(process.execPath,['server.js'],{cwd:join(root,folder),env:{...env,...extra},stdio:'ignore'}))
   }
   await Promise.all([wait(voice),wait(clinic)])
+  const matched=await request(voice,'/tools/match-doctors',{
+    concern:'Knee pain',language:'en',maxFeeInr:'950',mode:'video',city:''},'test-tools')
+  assert.equal(matched.doctors.length,3)
+  const availability=await request(voice,'/tools/check-availability',{shortlistToken:matched.shortlistToken},'test-tools')
+  assert.deepEqual(availability.doctors.map(d=>d.doctorId),matched.doctors.map(d=>d.id))
   await request(mem,'/v1/updates',{patientId:'demo-patient',text:'Telegram report',requestKey:'tg-1'},'demo-telegram-token')
   await request(voice,'/intakes',{intakeId:'visit-1',concern:'Voice concern',language:'en',consent:true})
   await request(voice,'/callbacks/completed',{intakeId:'visit-1',callId:'call-1',summary:'Call report'},'test-callback')

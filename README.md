@@ -1,5 +1,10 @@
 # MediMitra
 
+## Doctor matching
+
+B can configure Bolna custom functions using [the matching handoff](voice/DOCTOR_MATCHING.md).
+The voice HTTP bridge calls the shared matching service and checks only shortlisted mock calendars.
+
 ## Shared memory
 
 The integrated demo also starts the shared memory MCP on port 3003. See

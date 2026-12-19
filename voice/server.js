@@ -5,6 +5,7 @@ const digest = value=>createHash('sha256').update(value).digest('hex');
 const sameSecret = (a,b)=>typeof a==='string' && typeof b==='string' && timingSafeEqual(Buffer.from(digest(a)),Buffer.from(digest(b)));
 const app = express();
 app.use(express.json({ limit: '16kb' }));
+require('./matching-tools.js')(app);
 const memory = process.env.MEMORY_URL ? import('../memory/client.js').then(({memoryClient})=>memoryClient()) : Promise.resolve(null);
 const intakes = new Map();
 const briefings = new Map();

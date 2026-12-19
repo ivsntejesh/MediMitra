@@ -37,7 +37,7 @@ process.on('SIGTERM',()=>stop());
     await new Promise(resolve=>setTimeout(resolve,100));
   }
   if(!ready || stopping){stop(1);return}
-  start('voice',['--env-file-if-exists=.env','server.js'],{PORT:voicePort,MEMORY_TOKEN:'demo-voice-token'});
+  start('voice',['--env-file-if-exists=.env','server.js'],{PORT:voicePort,MEMORY_TOKEN:'demo-voice-token',VOICE_TOOLS_SECRET:'demo-voice-tools-secret'});
   start('clinic',['--env-file-if-exists=.env','server.js'],{CLINIC_PORT:clinicPort,MEMORY_TOKEN:'demo-intake-token'});
   start('web',['server.js'],{PORT:webPort});
   console.log(`Patient http://127.0.0.1:${webPort} | Doctor http://127.0.0.1:${clinicPort}/doctor | Memory MCP ${shared.MEMORY_URL}/mcp`);

@@ -2,6 +2,7 @@ import http from 'node:http'
 import { timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { openStore, MemoryError } from './store.js'
+import { createDoctorMatcher, matchingTools } from '../clinic/doctor-matching.js'
 
 export const demoCredentials = [
   {token:'demo-voice-token',id:'voice-demo',role:'voice',patients:['demo-patient']},
@@ -15,6 +16,7 @@ const string = {type:'string'}
 const contextSchema = {type:'object',properties:{patientId:string,encounterId:string,limit:{type:'integer',minimum:1,maximum:100}},required:['patientId'],additionalProperties:false}
 const updateSchema = {type:'object',properties:{patientId:string,encounterId:string,text:string,requestKey:string,supersedes:string},required:['patientId','text','requestKey'],additionalProperties:false}
 const tools = [
+  ...matchingTools,
   {name:'get_patient_context',description:'Read recent active patient reports and doctor notes for an authorized patient.',inputSchema:contextSchema},
   {name:'get_encounter',description:'Read active entries for one authorized encounter.',inputSchema:{...contextSchema,required:['patientId','encounterId']}},
   {name:'append_patient_update',description:'Append a patient-reported update. Reuse requestKey on retries.',inputSchema:updateSchema},
@@ -30,16 +32,25 @@ function validate(args,schema) {
       (p.enum && !p.enum.includes(v))) throw new MemoryError(400,'invalid_input')
   }
 }
-export function createMemoryServer({path,credentials,telegramSecret,telegramBindings={},telegramBotToken,telegramFetch=fetch}) {
+export function createMemoryServer({path,credentials,telegramSecret,telegramBindings={},telegramBotToken,telegramFetch=fetch,matcher=createDoctorMatcher()}) {
   if (!Array.isArray(credentials) || !credentials.length || credentials.some(c=>!c.token || !c.id ||
     !['voice','telegram','intake','doctor'].includes(c.role) || !Array.isArray(c.patients)) ||
     new Set(credentials.map(c=>c.token)).size!==credentials.length ||
     new Set(credentials.map(c=>c.id)).size!==credentials.length) throw Error('Invalid memory credentials')
   const store=openStore(path)
-  function invoke(actor,name,args) {
+  async function invoke(actor,name,args) {
     const tool=tools.find(t=>t.name===name)
     if (!tool) throw new MemoryError(404,'unknown_tool')
     validate(args,tool.inputSchema)
+    if (name==='match_doctors' || name==='check_doctor_availability') {
+      if(!['voice','intake'].includes(actor.role)) throw new MemoryError(403,'tool_forbidden')
+      try {
+        return name==='match_doctors' ? matcher.match(actor.id,args) : await matcher.availability(actor.id,args)
+      } catch(e) {
+        if(e.status && e.code) throw new MemoryError(e.status,e.code)
+        throw e
+      }
+    }
     if (name==='get_patient_context' || name==='get_encounter') return store.context(actor,args)
     if (name==='correct_memory' && !args.supersedes) throw new MemoryError(400,'invalid_input')
     if (name!=='correct_memory' && args.supersedes) throw new MemoryError(400,'use_correct_memory')
@@ -100,7 +111,7 @@ export function createMemoryServer({path,credentials,telegramSecret,telegramBind
           else if(rpc.method==='tools/list') result={tools}
           else if(rpc.method==='tools/call') {
             try {
-              const data=invoke(actor,rpc.params?.name,rpc.params?.arguments)
+              const data=await invoke(actor,rpc.params?.name,rpc.params?.arguments)
               result={content:[{type:'text',text:JSON.stringify(data)}]}
             } catch(e) {
               if(!(e instanceof MemoryError)) throw e
@@ -112,11 +123,11 @@ export function createMemoryServer({path,credentials,telegramSecret,telegramBind
       }
       if(req.method==='POST' && url.pathname==='/v1/doctor-context') {
         if(actor.role!=='doctor') return reply(403,{error:'doctor_required'})
-        return reply(200,invoke(actor,'get_patient_context',await body()))
+        return reply(200,await invoke(actor,'get_patient_context',await body()))
       }
       if(req.method==='POST' && url.pathname.startsWith('/v1/')) {
-        const route={'/v1/context':'get_patient_context','/v1/updates':'append_patient_update','/v1/doctor-notes':'save_doctor_notes'}[url.pathname]
-        if(route) return reply(200,invoke(actor,route,await body()))
+        const route={'/v1/context':'get_patient_context','/v1/updates':'append_patient_update','/v1/doctor-notes':'save_doctor_notes','/v1/doctor-match':'match_doctors','/v1/doctor-availability':'check_doctor_availability'}[url.pathname]
+        if(route) return reply(200,await invoke(actor,route,await body()))
       }
       return reply(404,{error:'not_found'})
     } catch(e) { return reply(e instanceof MemoryError?e.status:503,{error:e instanceof MemoryError?e.code:'unavailable'}) }
