@@ -196,6 +196,12 @@ async function main() {
   if (how === 'call') {
     state.details = await draftDetails();
     result = await callIntake();
+    if (result) {
+      const next = await afterCall(result);
+      if (!next) return;
+      await bookSlot(next);
+      return;
+    }
   }
   if (!result) result = await textIntake();
 
@@ -438,6 +444,58 @@ async function pollIntake(mode, waitingText) {
 }
 
 // Text intake via B with consent=false. B only summarises what was typed.
+// After a call: show the call summary and next steps.
+// Returns {summary, unknowns} to book, or null when finished.
+async function afterCall(result) {
+  let r = result;
+  let recalls = 0;
+  for (;;) {
+    if (r.possibleEmergency) { await redFlagStop('', true); return null; }
+    if (r.booking && r.booking.bookingId) {
+      bot(`Call summary: ${r.summary}`);
+      showConfirmation({ doctor: r.booking.doctor || 'Your doctor', startsAt: r.booking.startsAt, language: state.language },
+        { bookingId: r.booking.bookingId }, { summary: r.summary });
+      return null;
+    }
+    const card = document.createElement('div');
+    card.className = 'card';
+    const h = document.createElement('h3'); h.textContent = 'Call summary';
+    const p = document.createElement('div'); p.textContent = r.summary;
+    card.append(h, p);
+    if ((r.unknowns || []).length) {
+      const u = document.createElement('div'); u.className = 'k'; u.textContent = 'Still unknown: ' + r.unknowns.join(', ');
+      card.appendChild(u);
+    }
+    chatEl.appendChild(card); scroll();
+    bot('What would you like to do next?');
+    const v = await choose([
+      { label: 'Book an appointment', value: 'book', primary: true },
+      { label: 'Fix the summary', value: 'fix' },
+      { label: 'Add more details', value: 'more' },
+      { label: 'Call me again', value: 'again' },
+      { label: 'I need emergency help', value: 'emergency' },
+      { label: 'That\'s all for now', value: 'done' },
+    ]);
+    if (v === 'book') return { summary: r.summary, unknowns: r.unknowns || [] };
+    if (v === 'emergency') { await redFlagStop('', true); return null; }
+    if (v === 'done') { bot('Thanks. Your summary is saved for the clinic. Tap "New" whenever you want to book.'); return null; }
+    if (v === 'fix') {
+      bot('Send the corrected summary in one message (for example change left to right).');
+      const fixed = await ask('Corrected summary');
+      if (fixed.trim()) r = { ...r, summary: fixed.trim() };
+    } else if (v === 'more') {
+      state.turns.push({ q: 'Call summary', a: r.summary });
+      if (await followUps('text', 2, [{ q: 'What else should the doctor know?', hint: '' }])) return null;
+      r = { ...r, summary: await draftDetails() };
+    } else if (v === 'again') {
+      state.intakeId = state.intakeId.replace(/-r\d+$/, '') + '-r' + (++recalls);
+      state.details = r.summary;
+      const again = await callIntake();
+      if (again) r = again;
+    }
+  }
+}
+
 async function textIntake() {
   bot('No problem, let\'s continue here.');
   if (await followUps('text', 3, [

@@ -102,6 +102,7 @@ function start({ port, aiEnabled }) {
       this.waiter = null;   // { kind: 'text'|'button', resolve, options, promptId, messageId }
       this.promptSeq = 0;
       this.stopped = false;
+      this.recalls = 0;
     }
 
     stop() {
@@ -293,7 +294,8 @@ function start({ port, aiEnabled }) {
       for (;;) {
         const b = await this.api('POST', '/voice/scheduled-calls', { intakeId: this.intakeId, start, phone });
         if (b.ok) {
-          await this.send(`📅 Call booked for ${fmtIST(b.data.startsAt || start)} to ${b.data.phone || maskPhone(phone)}. Our assistant will call with what you've told me here.`);
+          await this.send(`📅 Call booked for ${fmtIST(b.data.startsAt || start)} to ${b.data.phone || maskPhone(phone)}. Our assistant will call with what you've told me here. I'll send you the call summary and next steps here afterwards.`);
+          watchScheduledCall(this, b.data.uid, b.data.startsAt || start);
           break;
         }
         const v = await this.choose(`I couldn't book that call time (${b.data.error || b.status || 'network'}).`, [
@@ -482,20 +484,101 @@ function start({ port, aiEnabled }) {
         if (r.result) result = r.result;
         else how = r.redirect;
       }
+      let confirmed = null;
       if (how === 'call') {
         this.details = await this.draftDetails();
         result = await this.callIntake();
+        if (result) {
+          const next = await this.afterCall(result);
+          if (!next) return; // emergency stop, booked during the call, or done
+          confirmed = next;
+        }
       }
-      if (!result) result = await this.textIntake();
-      if (result.possibleEmergency && await this.redFlagStop('', true)) return;
-      if (result.booking && result.booking.bookingId) {
-        const b = result.booking;
-        await this.send(`✅ Booked during the call\n\n📝 ${result.summary}\n\nDoctor: ${b.doctor || 'Your doctor'}${b.startsAt ? `\nWhen: ${fmtIST(b.startsAt)}` : ''}\nBooking: ${b.bookingId}\n\nSend /start for a new request.`);
-        return;
+      if (!confirmed) {
+        if (!result) result = await this.textIntake();
+        if (result.possibleEmergency && await this.redFlagStop('', true)) return;
+        confirmed = await this.review(result);
       }
-      const confirmed = await this.review(result);
       await this.book(confirmed);
     }
+
+    // After a call: share the call summary and offer next steps.
+    // Returns {summary, unknowns} to go on to booking, or null when finished.
+    async afterCall(result) {
+      let r = result;
+      for (;;) {
+        if (r.possibleEmergency) { await this.redFlagStop('', true); return null; }
+        if (r.booking && r.booking.bookingId) {
+          const b = r.booking;
+          await this.send(`📞 Call summary\n\n📝 ${r.summary}\n\n✅ Booked during the call\nDoctor: ${b.doctor || 'Your doctor'}${b.startsAt ? `\nWhen: ${fmtIST(b.startsAt)}` : ''}\nBooking: ${b.bookingId}\n\nSend /start for a new request.`);
+          return null;
+        }
+        const unknown = (r.unknowns || []).length ? `\n\nStill unknown: ${r.unknowns.join(', ')}` : '';
+        const v = await this.choose(`📞 Call summary\n\n📝 ${r.summary}${unknown}\n\nWhat would you like to do next?`, [
+          { label: '📅 Book an appointment', value: 'book' },
+          { label: '✏️ Fix the summary', value: 'fix' },
+          { label: '💬 Add more details', value: 'more' },
+          { label: '📞 Call me again', value: 'again' },
+          { label: '🚑 I need emergency help', value: 'emergency' },
+          { label: '👋 That\'s all for now', value: 'done' },
+        ]);
+        if (v === 'book') return { summary: r.summary, unknowns: r.unknowns || [] };
+        if (v === 'emergency') { await this.redFlagStop('', true); return null; }
+        if (v === 'done') { await this.send('Thanks. Your summary is saved for the clinic. Send /start whenever you want to book.'); return null; }
+        if (v === 'fix') {
+          const fixed = await this.ask('Send the corrected summary in one message (for example change left to right).');
+          if (fixed.trim()) r = { ...r, summary: fixed.trim() };
+        } else if (v === 'more') {
+          this.turns.push({ q: 'Call summary', a: r.summary });
+          if (await this.followUps('text', 2, ['What else should the doctor know?'])) return null;
+          r = { ...r, summary: await this.draftDetails() };
+        } else if (v === 'again') {
+          this.intakeId = this.intakeId.replace(/-r\d+$/, '') + '-r' + (++this.recalls);
+          this.details = r.summary;
+          const again = await this.callIntake();
+          if (again) r = again;
+        }
+      }
+    }
+  }
+
+  // After a scheduled callback, B reports the result on GET /voice/scheduled-calls
+  // (state "completed" with summary/unknowns/possibleEmergency). Watch from the
+  // slot start for up to 45 minutes, then share the summary and next steps.
+  function watchScheduledCall(session, uid, startsAt) {
+    if (!uid) return;
+    const chatId = session.chatId;
+    const until = Date.parse(startsAt) + 45 * 60e3;
+    const tick = async () => {
+      if (Date.now() > until) return;
+      try {
+        const res = await fetch(`${local}/voice/scheduled-calls`);
+        const data = await res.json();
+        const call = (data.calls || []).find((c) => c.uid === uid);
+        if (call && ['failed', 'cancelled'].includes(call.state)) {
+          await tg('sendMessage', { chat_id: chatId, text: `Your scheduled call didn't go through${call.error ? ` (${call.error})` : ''}. Send /start to try again.` });
+          return;
+        }
+        if (call && call.state === 'completed' && call.summary) {
+          const cur = sessions.get(chatId);
+          if (cur && cur.waiter && !cur.stopped) {
+            await tg('sendMessage', { chat_id: chatId, text: `📞 Your scheduled call finished.\n\n📝 ${call.summary}\n\nSend /start after this to act on it.` });
+            return;
+          }
+          // Start a fresh session from the call result so the patient gets next steps.
+          const s2 = new Session(chatId);
+          s2.intakeId = session.intakeId; s2.patientId = session.patientId;
+          s2.concern = session.concern; s2.language = session.language; s2.turns = session.turns.slice();
+          sessions.set(chatId, s2);
+          s2.afterCall({ summary: call.summary, unknowns: call.unknowns || [], possibleEmergency: Boolean(call.possibleEmergency), booking: call.booking || null })
+            .then((next) => next && s2.book(next))
+            .catch((e) => { if (!(e instanceof Stopped)) console.error('[telegram] post-call error', e.message); });
+          return;
+        }
+      } catch (_) { /* voice briefly down; try again */ }
+      setTimeout(tick, 30e3).unref();
+    };
+    setTimeout(tick, Math.max(0, Date.parse(startsAt) - Date.now()) + 60e3).unref();
   }
 
   loop();

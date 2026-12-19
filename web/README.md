@@ -52,3 +52,9 @@ Intakes and bookings also carry an optional `patientId`: `web-<random>` kept in 
 The call choice now offers **Call me later** in the web chat and the bot. It uses PR 4's voice routes through the proxy: `GET /voice/scheduled-calls/slots` (up to 6 shown in IST), then asks for the patient's number (Telegram: "Share my number" button or typed; web: typed, `+91` assumed for 10 digits), leaves the chat so far with B (`POST /voice/intakes`, `consent:false`, same `intakeId`) and books with `POST /voice/scheduled-calls {intakeId, start, phone}`. The number is never logged or added to the transcript. If scheduling is off (`cal_disabled`) it offers the Cal.com link if set, otherwise "Call me now" or "Continue in chat". After booking the call, the patient continues to the summary and doctor booking.
 
 Emergency stops now show tap-to-call numbers from `GET /voice/emergency` (108, 112, optional partner), falling back to 108/112.
+
+## After a call: summary and next steps
+
+When a call finishes ("Call me now"), the chat and the bot show the call summary and offer: Book an appointment, Fix the summary, Add more details, Call me again (new intakeId suffix `-rN`), I need emergency help, That's all for now. A `possibleEmergency` result goes straight to the emergency numbers; a `booking` made during the call is shown and A's booking step is skipped. The doctor list for "Book an appointment" is C's `/slots` today and can be swapped for a richer doctor picker later.
+
+For "Call me later", the bot watches `GET /voice/scheduled-calls` from the slot start for 45 minutes. When the call's entry has `state: "completed"` with `summary` (plus optional `unknowns`, `possibleEmergency`, `booking`), it sends the same summary and next steps in Telegram. `voice/` needs to set those fields when the scheduled Bolna execution completes.

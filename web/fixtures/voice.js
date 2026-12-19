@@ -57,6 +57,15 @@ module.exports = function voiceFixture() {
     scheduled.push(rec);
     res.status(201).json(rec);
   });
+  r.get('/scheduled-calls', (req, res) => {
+    // Fixture: a booked callback "completes" one minute after its slot starts.
+    for (const c of scheduled) {
+      if (c.state === 'simulated' && Date.now() > Date.parse(c.startsAt) + 60e3) {
+        Object.assign(c, { state: 'completed', summary: 'Right knee pain since Saturday, worse on stairs.', unknowns: ['Medicines'] });
+      }
+    }
+    res.json({ enabled: true, calls: scheduled });
+  });
   r.get('/emergency', (req, res) => res.json({
     message: 'This could be an emergency. Call an ambulance now. MediMitra cannot dispatch one for you.',
     contacts: [
