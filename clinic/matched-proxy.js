@@ -9,13 +9,15 @@ export function matchedProxy(req,res,{url,patientId}) {
     if(!url) return reply(503,{error:'matching_unavailable'})
     const auth=req.headers.authorization
     if(!auth?.startsWith('Bearer ')) return reply(401,{error:'unauthorized'})
-    const list=req.url.split('?')[0]==='/matched-bookings/list'
+    const pathname=req.url.split('?')[0]
+    const list=pathname==='/matched-bookings/list'
+    const record=pathname.match(/^\/matched-bookings\/([\w-]+)\/(context|notes)$/)
     let raw=''
     for await(const chunk of req){raw+=chunk;if(raw.length>16000)return reply(400,{error:'invalid_body'})}
     let input
-    try { input=list?{patientId:raw?JSON.parse(raw).patientId??patientId:patientId}:JSON.parse(raw) } catch {return reply(400,{error:'invalid_json'})}
+    try { input=list?{patientId:raw?JSON.parse(raw).patientId??patientId:patientId}:record && !raw?{}:JSON.parse(raw) } catch {return reply(400,{error:'invalid_json'})}
     try {
-      const r=await fetch(url+'/v1/matched-bookings'+(list?'/list':''),{method:'POST',redirect:'error',
+      const r=await fetch(url+'/v1/matched-bookings'+(list?'/list':record?'/'+record[1]+'/'+record[2]:''),{method:'POST',redirect:'error',
         signal:AbortSignal.timeout(5000),headers:{'Content-Type':'application/json',Authorization:auth},body:JSON.stringify(input)})
       return reply(r.status,await r.json())
     } catch {return reply(503,{error:'matching_unavailable'})}

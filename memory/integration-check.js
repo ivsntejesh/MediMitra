@@ -58,6 +58,12 @@ try {
   assert.equal(reservation.bookingId,replay.bookingId)
   const dashboard=await request(clinic,'/matched-bookings/list',{},'demo-doctor-token')
   assert.equal(dashboard.bookings[0].bookingId,reservation.bookingId)
+  await request(clinic,'/matched-bookings/'+reservation.bookingId+'/notes',{text:'Synthetic doctor note',requestKey:'note-ui-1'},'demo-doctor-token')
+  const handoff=await request(clinic,'/matched-bookings/'+reservation.bookingId+'/context',{},'demo-doctor-token')
+  assert.ok(handoff.entries.some(e=>e.kind==='doctor_note' && e.text==='Synthetic doctor note'))
+  const denied=await fetch(clinic+'/matched-bookings/'+reservation.bookingId+'/context',{
+    method:'POST',headers:{Authorization:'Bearer demo-voice-token','Content-Type':'application/json'},body:'{}'})
+  assert.equal(denied.status,403)
 
   await request(mem,'/v1/updates',{patientId:'demo-patient',text:'Telegram report',requestKey:'tg-1'},'demo-telegram-token')
   await request(voice,'/intakes',{intakeId:'visit-1',concern:'Voice concern',language:'en',consent:true})
@@ -66,7 +72,7 @@ try {
   const booking=await request(clinic,'/bookings',{intakeId:'visit-1',slotId:slots[0].slotId,language:'en',summary:'Voice concern',unknowns:[]})
   await request(clinic,'/bookings/'+booking.bookingId+'/notes',{text:'Doctor follow-up',requestKey:'note-1'},'demo-doctor-token')
   const history=await request(clinic,'/doctor-context',{},'demo-doctor-token')
-  assert.deepEqual(history.entries.map(e=>e.text),['Telegram report','Voice concern','Call report','Doctor follow-up'])
+  assert.deepEqual(history.entries.map(e=>e.text),['Synthetic doctor note','Telegram report','Voice concern','Call report','Doctor follow-up'])
   const voiceHistory=await request(mem,'/v1/context',{patientId:'demo-patient'},'demo-voice-token')
   assert.equal(voiceHistory.entries.at(-1).kind,'doctor_note')
   await request(voice,'/intakes',{intakeId:'call-web',patientId:'web-0123456789',concern:'Separate report',language:'en',consent:true})

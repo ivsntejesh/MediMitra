@@ -3,6 +3,10 @@ import {createHash,randomUUID} from 'node:crypto'
 import {memoryClient} from '../memory/client.js'
 import {matchedProxy} from './matched-proxy.js'
 const page = readFileSync(new URL('./doctor.html',import.meta.url))
+const assets = {
+  '/doctor.css':['text/css; charset=utf-8',readFileSync(new URL('./doctor.css',import.meta.url))],
+  '/doctor.js':['text/javascript; charset=utf-8',readFileSync(new URL('./doctor.js',import.meta.url))]
+}
 const minute = 60000
 export function calendar(now) {
   return ['Dr A','Dr B'].map((doctor,i)=>({
@@ -44,7 +48,12 @@ export function clinic({now=Date.now, slots=calendar(now()), schedule=setTimeout
     try {
       const {pathname,searchParams}=new URL(req.url,'http://localhost')
       const route=req.method+' '+pathname
+      if(route==='GET /workspace/config') return reply(200,{demo:process.env.MEMORY_TOKEN==='demo-intake-token'})
       if(route==='GET /health') return reply(200,{ok:true})
+      if(req.method==='GET' && assets[pathname]) {
+        res.writeHead(200,{'Content-Type':assets[pathname][0],'Cache-Control':'no-cache'})
+        return res.end(assets[pathname][1])
+      }
       if(route==='GET /doctor'){
         res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'})
         return res.end(page)
@@ -57,8 +66,43 @@ export function clinic({now=Date.now, slots=calendar(now()), schedule=setTimeout
         return reply(200,{slots:available.filter(s=>!reserved.has(s.slotId) && Date.parse(s.startsAt)>now())
           .map(({slotId,doctor,startsAt})=>({slotId,doctor,language:lang,startsAt}))})
       }
-      if(route==='POST /matched-bookings' || route==='POST /matched-bookings/list')
+      if(route==='POST /matched-bookings' || route==='POST /matched-bookings/list' || /^POST \/matched-bookings\/[\w-]+\/(context|notes)$/.test(route))
         return await matchedProxy(req,res,{url:process.env.MEMORY_URL,patientId:process.env.MEMORY_PATIENT_ID})
+      if(route==='POST /workspace/demo-visit') {
+        if(process.env.MEMORY_TOKEN!=='demo-intake-token' || !process.env.MEMORY_URL)
+          return error(403,'demo_only')
+        const call=async(path,body)=>{
+          const response=await fetch(process.env.MEMORY_URL+path,{method:'POST',redirect:'error',
+            headers:{'Content-Type':'application/json',Authorization:'Bearer demo-intake-token'},
+            signal:AbortSignal.timeout(5000),body:JSON.stringify(body)})
+          const data=await response.json()
+          if(!response.ok) throw Error('demo unavailable')
+          return data
+        }
+        const match=await call('/v1/doctor-match',{concern:'Knee pain on stairs',language:'en',maxFeeInr:950,mode:'video'})
+        const availability=await call('/v1/doctor-availability',{shortlistToken:match.shortlistToken})
+        const selected=availability.doctors.find(d=>d.slots.length)
+        if(!selected) return error(409,'no_demo_slots')
+        const intakeId='sample-'+randomUUID()
+        const booking=await call('/v1/matched-bookings',{patientId:'demo-patient',intakeId,doctorId:selected.doctorId,
+          slotId:selected.slots[0].slotId,shortlistToken:match.shortlistToken,requestKey:intakeId,confirmed:true})
+        await memory.update(intakeId,'Synthetic example: knee discomfort on stairs since Saturday.',intakeId)
+        return reply(201,booking)
+      }
+      if(route==='POST /workspace/legacy') {
+        if(!memory) return error(503,'memory_unavailable')
+        const bearer=req.headers.authorization?.match(/^Bearer (.+)$/)?.[1]
+        if(!bearer) return error(401,'doctor_credential_required')
+        let raw=''
+        for await(const chunk of req){raw+=chunk;if(raw.length>1000)return error(400,'invalid_body')}
+        let patientId
+        try { patientId=JSON.parse(raw).patientId } catch { return error(400,'invalid_json') }
+        if(!id(patientId)) return error(400,'invalid_patient')
+        try {
+          await memory.forPatient(patientId).doctorContext(bearer)
+          return reply(200,{bookings:[...bookings.values()].filter(b=>(b.patientId??'demo-patient')===patientId)})
+        } catch { return error(403,'doctor_access_denied') }
+      }
       if(route==='GET /bookings') return reply(200,{bookings:[...bookings.values()]})
       if(route==='POST /doctor-context') {
         if(!memory) return error(503,'memory_unavailable')

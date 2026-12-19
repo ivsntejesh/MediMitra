@@ -83,5 +83,11 @@ export function createMatchedBookings(path,{now=Date.now}={}) {
     return db.prepare('SELECT b.*,s.starts_at FROM match_bookings b JOIN match_slots s USING(slot_id) WHERE patient_id=? ORDER BY s.starts_at')
       .all(patientId).map(view)
   }
-  return {matcher,book,list,close:()=>db.close()}
+  function findForDoctor(actor,bookingId) {
+    if(actor.role!=='doctor' || !validId(bookingId)) fail(403,'doctor_required')
+    const row=db.prepare('SELECT b.*,s.starts_at FROM match_bookings b JOIN match_slots s USING(slot_id) WHERE booking_id=?').get(bookingId)
+    if(!row || !patientAllowed(actor,row.patient_id)) fail(404,'booking_missing')
+    return view(row)
+  }
+  return {matcher,book,list,findForDoctor,close:()=>db.close()}
 }

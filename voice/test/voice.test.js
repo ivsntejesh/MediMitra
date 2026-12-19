@@ -1,0 +1,240 @@
+'use strict';
+// Runs voice/ against a fake Bolna API and a fake clinic. No real calls.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createApp } = require('../server.js');
+const { interpretIntake } = require('../bolna.js');
+
+const BOLNA = 'https://bolna.test';
+const CLINIC = 'http://clinic.test';
+const json = (status, data) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
+const quiet = { log() {}, error() {} };
+
+function fakes() {
+  const calls = [];
+  const executions = new Map();
+  const state = { callStatus: 200, failLanguage: false, unreachable: false, clinicSlots: [], booking: { status: 201, data: { status: 'confirmed', bookingId: 'b-1' } } };
+  async function fetcher(url, options = {}) {
+    const body = options.body ? JSON.parse(options.body) : undefined;
+    calls.push({ url, method: options.method || 'GET', headers: options.headers, body });
+    if (url === BOLNA + '/call') {
+      if (state.unreachable) throw new TypeError('fetch failed');
+      if (state.failLanguage && body.agent_data) return json(400, { message: 'bad language' });
+      if (state.callStatus !== 200) return json(state.callStatus, { message: 'nope' });
+      const id = 'exec-' + calls.filter(c => c.url === BOLNA + '/call').length;
+      executions.set(id, { id, status: 'queued' });
+      return json(200, { message: 'done', status: 'queued', execution_id: id });
+    }
+    if (url.startsWith(BOLNA + '/executions/')) {
+      const ex = executions.get(decodeURIComponent(url.slice((BOLNA + '/executions/').length)));
+      return ex ? json(200, ex) : json(404, { message: 'missing' });
+    }
+    if (url.startsWith(CLINIC + '/slots')) return json(200, { slots: state.clinicSlots });
+    if (url === CLINIC + '/bookings') return json(state.booking.status, state.booking.data);
+    throw new Error('unexpected fetch ' + url);
+  }
+  return { fetcher, calls, executions, state };
+}
+
+const liveEnv = {
+  VOICE_MODE: 'live', BOLNA_API_KEY: 'test-key', BOLNA_API_URL: BOLNA,
+  BOLNA_INTAKE_AGENT_ID: 'intake-agent', BOLNA_BRIEFING_AGENT_ID: 'briefing-agent',
+  TEST_PATIENT_PHONE: '+911111111111', TEST_DOCTOR_PHONE: '+912222222222',
+  VOICE_TOOLS_SECRET: 'tools-secret', CLINIC_URL: CLINIC,
+};
+
+async function start(t, options) {
+  let clock = 1_000_000;
+  const memoryUpdates = [];
+  const memory = Promise.resolve({ update: async (...args) => { memoryUpdates.push(args); return {}; } });
+  const app = createApp({ memory, log: quiet, now: () => clock, mockDelayMs: 10, ...options });
+  const server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
+  t.after(() => server.close());
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const send = async (method, path, body, headers = {}) => {
+    const r = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json', ...headers }, body: body && JSON.stringify(body) });
+    return { status: r.status, data: await r.json() };
+  };
+  return { send, memoryUpdates, tick: ms => { clock += ms; } };
+}
+
+const intake = { intakeId: 'i1', concern: 'knee pain', details: 'stairs hurt', language: 'kn', consent: true };
+const completed = (extracted) => ({ status: 'completed', extracted_data: extracted });
+
+test('live intake places one Bolna call with the agent variables and language', async (t) => {
+  const f = fakes();
+  const { send } = await start(t, { env: liveEnv, fetcher: f.fetcher });
+  const r = await send('POST', '/intakes', intake);
+  assert.equal(r.status, 202);
+  assert.deepEqual(r.data, { intakeId: 'i1', status: 'pending', mode: 'live' });
+  const call = f.calls.find(c => c.url === BOLNA + '/call');
+  assert.equal(call.headers.Authorization, 'Bearer test-key');
+  assert.deepEqual(call.body, {
+    agent_id: 'intake-agent', recipient_phone_number: '+911111111111',
+    user_data: { intake_id: 'i1', concern: 'knee pain', details: 'stairs hurt', language: 'kn' },
+    agent_data: { language: 'kn' },
+  });
+  const again = await send('POST', '/intakes', intake);
+  assert.equal(again.status, 202);
+  assert.equal(f.calls.filter(c => c.url === BOLNA + '/call').length, 1, 'retry must not redial');
+});
+
+test('live intake retries without the language override when Bolna rejects it', async (t) => {
+  const f = fakes();
+  f.state.failLanguage = true;
+  const { send } = await start(t, { env: liveEnv, fetcher: f.fetcher });
+  assert.equal((await send('POST', '/intakes', intake)).status, 202);
+  const posts = f.calls.filter(c => c.url === BOLNA + '/call');
+  assert.equal(posts.length, 2);
+  assert.equal(posts[1].body.agent_data, undefined);
+});
+
+test('live intake stays pending until completed, then returns extractions and saves to memory', async (t) => {
+  const f = fakes();
+  const { send, memoryUpdates, tick } = await start(t, { env: liveEnv, fetcher: f.fetcher });
+  await send('POST', '/intakes', intake);
+  f.executions.get('exec-1').status = 'call-disconnected';
+  assert.equal((await send('GET', '/intakes/i1')).data.status, 'pending');
+  Object.assign(f.executions.get('exec-1'), completed({ Intake: {
+    Summary: { status: 'completed', subjective: 'Right knee pain since Saturday, worse going downstairs.' },
+    Unknowns: { status: 'completed', subjective: 'Medicines, previous injuries' },
+    'Possible emergency': { status: 'completed', objective: 'no' },
+  } }));
+  tick(2000);
+  const r = await send('GET', '/intakes/i1');
+  assert.deepEqual(r.data, { intakeId: 'i1', status: 'complete', mode: 'live',
+    summary: 'Right knee pain since Saturday, worse going downstairs.', unknowns: ['Medicines', 'previous injuries'] });
+  assert.equal(memoryUpdates.at(-1)[1], 'Right knee pain since Saturday, worse going downstairs.');
+});
+
+test('unanswered, voicemail and empty calls fail instead of inventing a summary', () => {
+  assert.deepEqual(interpretIntake({ status: 'no-answer', termination_reason: 'no_answer' }), { state: 'failed', error: 'no_answer' });
+  assert.deepEqual(interpretIntake({ status: 'busy' }), { state: 'failed', error: 'busy' });
+  assert.deepEqual(interpretIntake({ status: 'completed', answered_by_voice_mail: true }), { state: 'failed', error: 'voicemail' });
+  assert.deepEqual(interpretIntake(completed({ Intake: { Summary: { status: 'skipped', status_reason: 'no_user_turn' } } })), { state: 'failed', error: 'no_summary' });
+  assert.deepEqual(interpretIntake({ status: 'in-progress' }), { state: 'pending' });
+  const emergency = interpretIntake(completed({ X: { summary: { subjective: 'Chest pain' }, possible_emergency: { objective: true }, unknowns: { subjective: 'None' } } }));
+  assert.equal(emergency.possibleEmergency, true);
+  assert.deepEqual(emergency.unknowns, []);
+});
+
+test('a failed live call can be retried and redials', async (t) => {
+  const f = fakes();
+  const { send, tick } = await start(t, { env: liveEnv, fetcher: f.fetcher });
+  await send('POST', '/intakes', intake);
+  Object.assign(f.executions.get('exec-1'), { status: 'no-answer', termination_reason: 'no_answer' });
+  const r = await send('GET', '/intakes/i1');
+  assert.equal(r.data.status, 'failed');
+  assert.equal(r.data.error, 'no_answer');
+  tick(2000);
+  assert.equal((await send('POST', '/intakes', intake)).data.status, 'pending');
+  assert.equal(f.calls.filter(c => c.url === BOLNA + '/call').length, 2);
+});
+
+test('a live intake that never finishes times out', async (t) => {
+  const f = fakes();
+  const { send, tick } = await start(t, { env: liveEnv, fetcher: f.fetcher });
+  await send('POST', '/intakes', intake);
+  tick(11 * 60000);
+  const r = await send('GET', '/intakes/i1');
+  assert.deepEqual([r.data.status, r.data.error], ['failed', 'timeout']);
+});
+
+test('a call Bolna refuses returns 502 and leaves no record', async (t) => {
+  const f = fakes();
+  f.state.callStatus = 402;
+  const { send } = await start(t, { env: liveEnv, fetcher: f.fetcher });
+  const r = await send('POST', '/intakes', { ...intake, language: 'xx' });
+  assert.deepEqual([r.status, r.data.error], [502, 'call_not_started']);
+  assert.equal((await send('GET', '/intakes/i1')).status, 404);
+});
+
+test('live briefing calls the doctor once per booking with booking_id and brief', async (t) => {
+  const f = fakes();
+  const { send } = await start(t, { env: liveEnv, fetcher: f.fetcher });
+  const body = { bookingId: 'b1', intakeId: 'i1', brief: 'Right knee pain.' };
+  const [a, b] = await Promise.all([send('POST', '/briefings', body), send('POST', '/briefings', body)]);
+  assert.deepEqual(a.data, { bookingId: 'b1', status: 'queued', mode: 'live' });
+  assert.equal(a.status, 202); assert.equal(b.status, 202);
+  const posts = f.calls.filter(c => c.url === BOLNA + '/call');
+  assert.equal(posts.length, 1);
+  assert.deepEqual(posts[0].body, { agent_id: 'briefing-agent', recipient_phone_number: '+912222222222', user_data: { booking_id: 'b1', brief: 'Right knee pain.' } });
+});
+
+test('briefing retries redial after a definite failure but never after an uncertain one', async (t) => {
+  const f = fakes();
+  const { send } = await start(t, { env: liveEnv, fetcher: f.fetcher });
+  f.state.callStatus = 500;
+  assert.equal((await send('POST', '/briefings', { bookingId: 'b1', intakeId: 'i1', brief: 'x' })).status, 502);
+  f.state.callStatus = 200;
+  assert.equal((await send('POST', '/briefings', { bookingId: 'b1', intakeId: 'i1', brief: 'x' })).status, 202);
+  f.state.unreachable = true;
+  const unsure = await send('POST', '/briefings', { bookingId: 'b2', intakeId: 'i1', brief: 'x' });
+  assert.deepEqual([unsure.status, unsure.data.error], [502, 'briefing_status_unknown']);
+  f.state.unreachable = false;
+  assert.equal((await send('POST', '/briefings', { bookingId: 'b2', intakeId: 'i1', brief: 'x' })).status, 502);
+  assert.equal(f.calls.filter(c => c.url === BOLNA + '/call' && c.body.user_data.booking_id === 'b2').length, 1);
+});
+
+test('mock mode is unchanged: no Bolna calls, simulated briefing', async (t) => {
+  const f = fakes();
+  const { send } = await start(t, { env: {}, fetcher: f.fetcher });
+  assert.equal((await send('POST', '/intakes', intake)).data.mode, 'mock');
+  assert.deepEqual((await send('POST', '/briefings', { bookingId: 'b1', intakeId: 'i1', brief: 'x' })).data, { bookingId: 'b1', status: 'simulated', mode: 'mock' });
+  await new Promise(r => setTimeout(r, 30));
+  assert.equal((await send('GET', '/intakes/i1')).data.status, 'complete');
+  assert.equal(f.calls.length, 0);
+});
+
+test('live mode refuses to start without its settings', () => {
+  assert.throws(() => createApp({ env: { VOICE_MODE: 'live' }, memory: Promise.resolve(null), log: quiet }), /BOLNA_API_KEY/);
+  assert.throws(() => createApp({ env: { ...liveEnv, TEST_PATIENT_PHONE: '98765' }, memory: Promise.resolve(null), log: quiet }), /E\.164/);
+});
+
+test('booking tools: secret required, known intakes only, slots and booking go through the clinic', async (t) => {
+  const f = fakes();
+  f.state.clinicSlots = [
+    { slotId: 's2', doctor: 'Dr B', language: 'en', startsAt: '2026-12-21T05:15:00.000Z' },
+    { slotId: 's1', doctor: 'Dr A', language: 'en', startsAt: '2026-12-21T04:45:00.000Z' },
+  ];
+  const { send } = await start(t, { env: liveEnv, fetcher: f.fetcher });
+  const auth = { Authorization: 'Bearer tools-secret' };
+  assert.equal((await send('POST', '/tools/slots', { intake_id: 'i1', language: 'en' })).status, 401);
+  assert.equal((await send('POST', '/tools/slots', { intake_id: 'nope', language: 'en' }, auth)).data.error, 'unknown_intake');
+  await send('POST', '/intakes', intake);
+  const slots = await send('POST', '/tools/slots', { intake_id: 'i1', language: 'en' }, auth);
+  assert.equal(slots.data.ok, true);
+  assert.deepEqual(slots.data.slots.map(s => s.slot_id), ['s1', 's2']);
+  assert.match(slots.data.slots[0].time, /21 December.*10:15.*IST/i);
+  const booked = await send('POST', '/tools/book', { intake_id: 'i1', slot_id: 's1', language: 'en', summary: 'Right knee pain.', unknowns: 'Medicines, none' }, auth);
+  assert.deepEqual([booked.data.ok, booked.data.status, booked.data.doctor], [true, 'confirmed', 'Dr A']);
+  const sent = f.calls.find(c => c.url === CLINIC + '/bookings').body;
+  assert.deepEqual(sent, { intakeId: 'i1', slotId: 's1', language: 'en', summary: 'Right knee pain.', unknowns: ['Medicines'] });
+  const view = await send('GET', '/intakes/i1');
+  assert.deepEqual(view.data.booking, { bookingId: 'b-1', slotId: 's1', doctor: 'Dr A', startsAt: '2026-12-21T04:45:00.000Z' });
+  f.state.booking = { status: 409, data: { error: 'slot_taken' } };
+  const again = await send('POST', '/tools/book', { intake_id: 'i1', slot_id: 's2', language: 'en', summary: 'x', unknowns: '' }, auth);
+  assert.equal(again.data.status, 'already_booked');
+});
+
+test('booking tools report a taken slot so the agent offers new times', async (t) => {
+  const f = fakes();
+  f.state.booking = { status: 409, data: { error: 'slot_taken' } };
+  const { send } = await start(t, { env: liveEnv, fetcher: f.fetcher });
+  await send('POST', '/intakes', intake);
+  const r = await send('POST', '/tools/book', { intake_id: 'i1', slot_id: 's1', language: 'en', summary: 'x', unknowns: '' }, { Authorization: 'Bearer tools-secret' });
+  assert.deepEqual([r.data.ok, r.data.error], [false, 'slot_taken']);
+});
+
+test('patient IDs scope memory, block a different patient on the same intake and reach the clinic', async (t) => {
+  const f = fakes();
+  const scoped = [];
+  const memory = Promise.resolve({ update: async () => ({}), forPatient: (id) => ({ update: async (...a) => { scoped.push([id, ...a]); return {}; } }) });
+  const { send } = await start(t, { env: liveEnv, fetcher: f.fetcher, memory });
+  await send('POST', '/intakes', { ...intake, patientId: 'web-abc' });
+  assert.equal(scoped[0][0], 'web-abc');
+  const other = await send('POST', '/intakes', { ...intake, patientId: 'tg-xyz' });
+  assert.deepEqual([other.status, other.data.error], [409, 'intake_patient_mismatch']);
+  await send('POST', '/tools/book', { intake_id: 'i1', slot_id: 's1', language: 'en', summary: 'x', unknowns: '' }, { Authorization: 'Bearer tools-secret' });
+  assert.equal(f.calls.find(c => c.url === CLINIC + '/bookings').body.patientId, 'web-abc');
+});
