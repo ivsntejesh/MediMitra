@@ -54,6 +54,36 @@ async function refresh(){
  const details=add('details','')
  const heading=document.createElement('summary');heading.textContent='Spoken briefing script';details.append(heading)
  const script=document.createElement('p');script.textContent=b.brief;details.append(script)
+ const form=add('form','')
+ const label=document.createElement('label');label.textContent='Doctor consultation note';form.append(label)
+ const note=document.createElement('textarea');note.required=true;note.maxLength=1000;note.style='display:block;width:95%;min-height:70px';form.append(note)
+ const credential=document.createElement('input');credential.type='password';credential.placeholder='Doctor access token';credential.required=true;credential.autocomplete='off';form.append(credential)
+ const history=document.createElement('button');history.type='button';history.textContent='Read shared history';form.append(history)
+ const historyText=document.createElement('p');form.append(historyText)
+ history.onclick=async()=>{
+ if(!credential.reportValidity())return
+ history.disabled=true
+ try {
+ const r=await fetch('doctor-context',{method:'POST',headers:{Authorization:'Bearer '+credential.value}})
+ if(!r.ok)throw Error()
+ const data=await r.json()
+ historyText.textContent=data.entries.map(e=>e.source+': '+e.text).join('\n')||'No saved history.'
+ } catch {historyText.textContent='History unavailable or access denied.'}
+ finally{history.disabled=false}
+ }
+ const save=document.createElement('button');save.type='submit';save.textContent='Save note';form.append(save)
+ const feedback=document.createElement('small');feedback.setAttribute('role','status');form.append(feedback)
+ let requestKey=crypto.randomUUID()
+ note.oninput=()=>{requestKey=crypto.randomUUID()}
+ form.onsubmit=async e=>{
+ e.preventDefault();save.disabled=true
+ try {
+ const r=await fetch('bookings/'+b.bookingId+'/notes',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+credential.value},body:JSON.stringify({text:note.value,requestKey})})
+ if(!r.ok)throw Error()
+ feedback.textContent='Note saved to shared memory.';note.value='';credential.value='';requestKey=crypto.randomUUID()
+ } catch {feedback.textContent='Could not save. Check your credential and retry.'}
+ finally {save.disabled=false}
+ }
  const panel=add('div','');panel.className='briefing'
  const status=document.createElement('div');panel.append(status)
  const label=document.createElement('small');label.textContent='Voice briefing';status.append(label)

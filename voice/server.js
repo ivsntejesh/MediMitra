@@ -1,19 +1,34 @@
 'use strict';
 const express = require('express');
+const {createHash,timingSafeEqual} = require('node:crypto');
+const digest = value=>createHash('sha256').update(value).digest('hex');
+const sameSecret = (a,b)=>typeof a==='string' && typeof b==='string' && timingSafeEqual(Buffer.from(digest(a)),Buffer.from(digest(b)));
 const app = express();
 app.use(express.json({ limit: '16kb' }));
+const memory = process.env.MEMORY_URL ? import('../memory/client.js').then(({memoryClient})=>memoryClient()) : Promise.resolve(null);
 const intakes = new Map();
 const briefings = new Map();
+const callContexts = new Map();
 const validId = x => typeof x === 'string' && /^[\w-]{1,100}$/.test(x);
 const validText = x => typeof x === 'string' && x.trim().length > 0 && x.length <= 1000;
 app.get('/health', (_, res) => res.json({ ok: true }));
-app.post('/intakes', (req, res) => {
+app.post('/intakes', async (req, res) => {
   const { intakeId, concern, details, language, consent } = req.body || {};
   if (!validId(intakeId) || !validText(concern) || !validText(language) || typeof consent !== 'boolean' || (details != null && typeof details !== 'string')) {
     return res.status(400).json({ error: 'invalid_input' });
   }
   const existing = intakes.get(intakeId);
   if (consent && existing) return res.status(202).json(existing);
+  try {
+    const shared=await memory;
+    if(shared) {
+      // Retrieve context before starting the call and persist the submitted report.
+      const context=await shared.context();
+      callContexts.set(intakeId,context); // Private input for the voice-provider adapter.
+      const report=[concern,details].filter(Boolean).join('. ');
+      await shared.update(intakeId,report,'intake-'+digest(intakeId+'\n'+report));
+    }
+  } catch { return res.status(503).json({error:'memory_unavailable'}); }
   if (!consent) {
     const record = { intakeId, status: 'complete', mode: 'text', summary: (details?.trim() || concern).trim(), unknowns: [] };
     intakes.set(intakeId, record);
@@ -23,7 +38,7 @@ app.post('/intakes', (req, res) => {
   intakes.set(intakeId, record);
   console.log('[voice] intake', intakeId, 'mock');
   setTimeout(() => {
-    if (intakes.get(intakeId) !== record) return;
+    if (intakes.get(intakeId) !== record || record.status !== 'pending') return;
     record.status = 'complete';
     record.summary = concern.toLowerCase().includes('knee')
       ? 'Right knee pain since Saturday, worse on stairs.'
@@ -31,6 +46,24 @@ app.post('/intakes', (req, res) => {
     record.unknowns = ['Medicines'];
   }, 3000);
   res.status(202).json(record);
+});
+// Normalized provider callback. A Bolna webhook adapter must authenticate the
+// provider and translate its payload before calling this endpoint.
+app.post('/callbacks/completed',async(req,res)=>{
+  const secret=process.env.VOICE_CALLBACK_SECRET;
+  if(!secret || !sameSecret(req.headers.authorization,'Bearer '+secret))
+    return res.status(401).json({error:'unauthorized'});
+  const {intakeId,callId,summary}=req.body||{};
+  if(!validId(intakeId)||!validId(callId)||!validText(summary)||!intakes.has(intakeId))
+    return res.status(400).json({error:'invalid_callback'});
+  try {
+    const shared=await memory;
+    if(!shared) return res.status(503).json({error:'memory_unavailable'});
+    await shared.update(intakeId,summary,'call-'+digest(callId));
+    const record=intakes.get(intakeId);
+    record.status='complete'; record.summary=summary;
+    return res.json({ok:true});
+  } catch { return res.status(503).json({error:'memory_unavailable'}); }
 });
 app.get('/intakes/:id', (req, res) => {
   const record = intakes.get(req.params.id);
