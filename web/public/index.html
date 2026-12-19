@@ -3,27 +3,61 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>MediMitra</title>
+  <meta name="theme-color" content="#103a40">
+  <title>MediMitra | Patient care</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <div class="phone">
-    <header class="bar">
-      <div class="avatar">M</div>
-      <div class="who">
-        <div class="name">MediMitra</div>
-        <div class="status" id="status">Clinic assistant</div>
+  <header class="site-header">
+    <a class="site-brand" href="/" aria-label="MediMitra home">
+      <span class="brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8m0-12.8L5.6 18.4"/></svg></span>
+      <span>MediMitra<small>CARE PLATFORM</small></span>
+    </a>
+    <nav class="site-nav" aria-label="Portal navigation">
+      <span class="current">Patient portal</span>
+      <a id="clinic-link" href="/clinic/doctor" target="_blank" rel="noopener" hidden>Clinic workspace <span aria-hidden="true">↗</span></a>
+    </nav>
+  </header>
+  <main class="portal-layout">
+    <section class="care-intro" aria-labelledby="intro-title">
+      <div class="intro-content">
+        <div class="intro-label"><span></span> PATIENT CARE</div>
+        <h1 id="intro-title">Care starts with a conversation.</h1>
+        <p>Share your concern, explore care options and prepare for your appointment in one guided session.</p>
+        <div class="journey" aria-label="Care journey">
+          <div><span>01</span><p><strong>Share your concern</strong><small>Tell the assistant what’s changed.</small></p></div>
+          <div><span>02</span><p><strong>Review your summary</strong><small>Check the details before sharing.</small></p></div>
+          <div><span>03</span><p><strong>Choose a visit</strong><small>Review available appointment times.</small></p></div>
+        </div>
       </div>
-      <button class="restart" id="restart" type="button" title="Start a new session">New</button>
-    </header>
-    <div class="banner" id="banner" hidden></div>
-    <main class="chat" id="chat" aria-live="polite"></main>
-    <div class="actions" id="actions"></div>
-    <form class="composer" id="composer" autocomplete="off">
-      <input id="input" type="text" placeholder="Type a message" aria-label="Message" disabled>
-      <button id="send" type="submit" disabled>Send</button>
-    </form>
-  </div>
+      <div class="care-art" aria-hidden="true">
+        <svg viewBox="0 0 340 160" preserveAspectRatio="xMidYMid meet">
+          <g fill="none" stroke="#6ad4bb" opacity=".38">
+            <ellipse cx="170" cy="145" rx="150" ry="100"/><ellipse cx="170" cy="145" rx="125" ry="80"/>
+            <ellipse cx="170" cy="145" rx="100" ry="60"/><ellipse cx="170" cy="145" rx="74" ry="42"/>
+          </g>
+          <rect x="143" y="72" width="54" height="54" rx="17" fill="#71ddc3" transform="rotate(-9 170 99)"/>
+          <path d="M170 85v27m-14-14h28m-24-10 20 20m0-20-20 20" stroke="#124b48" stroke-width="3" stroke-linecap="round"/>
+          <circle cx="76" cy="93" r="5" fill="#a4e8d1"/><circle cx="260" cy="86" r="4" fill="#a4e8d1"/>
+        </svg>
+      </div>
+    </section>
+    <section class="chat-panel" aria-label="Patient intake chat">
+      <header class="bar">
+        <div class="avatar" aria-hidden="true">M</div>
+        <div class="who"><div class="name">MediMitra assistant</div><div class="status"><span></span><span id="status">Clinic assistant</span></div></div>
+        <button class="restart" id="restart" type="button" title="Start a new session">New session</button>
+      </header>
+      <div class="banner" id="banner" hidden></div>
+      <div class="chat" id="chat" aria-live="polite"></div>
+      <div class="actions" id="actions"></div>
+      <form class="composer" id="composer" autocomplete="off">
+        <input id="input" type="text" placeholder="Type a message" aria-label="Message" disabled>
+        <button id="send" type="submit" disabled aria-label="Send message">Send <span aria-hidden="true">➜</span></button>
+      </form>
+      <div class="chat-caption">Guided intake · Please use synthetic information in this demo</div>
+    </section>
+  </main>
   <script src="app.js"></script>
 </body>
 </html>

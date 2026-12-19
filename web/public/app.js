@@ -158,6 +158,7 @@ async function main() {
   $('restart').onclick = () => location.reload();
   const cfg = await api('GET', '/config');
   const fx = cfg.data.fixtures || {};
+  if (!fx.clinic) $('clinic-link').hidden = false;
   state.ai = Boolean(cfg.data.ai);
   const faked = [fx.voice && 'voice', fx.clinic && 'clinic'].filter(Boolean);
   if (faked.length) {

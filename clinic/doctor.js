@@ -1,0 +1,166 @@
+'use strict'
+const $=id=>document.getElementById(id)
+const state={token:'',patientId:'',visits:[],selected:null,view:'overview',demo:false,drafts:new Map(),load:0}
+const icon=name=>{
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg')
+  const use=document.createElementNS(svg.namespaceURI,'use')
+  use.setAttribute('href','#i-'+name);svg.append(use);svg.setAttribute('aria-hidden','true');return svg
+}
+function el(tag,cls,text){const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node}
+const dayKey=value=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(value))
+const date=value=>new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',day:'numeric',month:'short',year:'numeric'}).format(new Date(value))
+const patient=v=>v.patientId||'demo-patient'
+const time=value=>new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',hour:'numeric',minute:'2-digit'}).format(new Date(value))+' IST'
+$('today').textContent=date(Date.now())
+async function post(path,body,token=state.token){
+  const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify(body??{})})
+  const data=await r.json()
+  if(!r.ok)throw Error(data.error||'Request failed')
+  return data
+}
+function empty(target,kind,title,description){
+  target.replaceChildren()
+  const wrap=el('div','empty'),mark=el('div','empty-icon');mark.append(icon(kind))
+  wrap.append(mark,el('strong','',title),el('p','',description));target.append(wrap)
+}
+function renderList(){
+  const now=Date.now(),today=dayKey(now),filter=$('filter').value,q=$('search').value.trim().toLowerCase()
+  const upcoming=state.visits.filter(v=>Date.parse(v.startsAt)>now)
+  $('upcoming').textContent=state.token?upcoming.length:'—'
+  $('confirmed').textContent=state.token?state.visits.length:'—'
+  $('today-count').textContent=state.token?state.visits.filter(v=>dayKey(v.startsAt)===today).length:'—'
+  const shown=state.visits.filter(v=>(filter==='all'||(filter==='today'?dayKey(v.startsAt)===today:Date.parse(v.startsAt)>now)) &&
+    [v.doctorName,patient(v),v.bookingId,v.intakeId].some(x=>String(x||'').toLowerCase().includes(q)))
+  const list=$('list');list.replaceChildren()
+  if(!shown.length){
+    empty(list,'calendar',state.token?'No appointments found':'Workspace is locked',
+      state.token?'Appointments appear here when a booking is confirmed. Try another filter if needed.':'Open workspace access to view your appointments.')
+    if(state.demo && state.patientId==='demo-patient' && !state.visits.length){
+      const button=el('button','primary','Create sample visit')
+      const feedback=el('p','error');feedback.setAttribute('role','status')
+      list.querySelector('.empty').append(button,feedback)
+      button.onclick=async()=>{
+        button.disabled=true
+        try{
+          const response=await fetch('workspace/demo-visit',{method:'POST'})
+          if(!response.ok)throw Error()
+          await reload()
+        }catch{feedback.textContent='Could not create a sample visit. Check the demo services.';button.disabled=false}
+      }
+    }
+    return
+  }
+  for(const v of shown){
+    const button=el('button','visit'+(state.selected===v.key?' selected':''));button.type='button'
+    button.setAttribute('aria-pressed',String(state.selected===v.key))
+    const initial=el('span','initial');initial.append(icon('user'))
+    const info=el('span','info')
+    info.append(el('strong','','Patient '+patient(v)),el('small','',v.doctorName+' · '+date(v.startsAt)),el('small','',time(v.startsAt)))
+    button.append(initial,info,icon('arrow'))
+    button.onclick=()=>{state.selected=v.key;renderList();renderDetail(v)}
+    list.append(button)
+  }
+}
+function renderDetail(v){
+  const panel=$('detail');panel.replaceChildren()
+  if(!v){empty(panel,'file','Select an appointment','Choose a visit to review its history and record a consultation note.');return}
+  const top=el('div','detail-top');top.append(el('div','eyebrow','PATIENT HANDOFF'),el('span','badge','Confirmed'))
+  panel.append(top,el('h2','detail-title','Patient '+patient(v)))
+  const meta=el('div','detail-meta');meta.append(icon('calendar'),document.createTextNode(v.doctorName+' · '+date(v.startsAt)+' · '+time(v.startsAt)))
+  panel.append(meta,el('div','divider'))
+  panel.append(el('div','section-title','Visit details'),el('p','muted','Intake '+v.intakeId+' · Booking '+v.bookingId))
+  if(v.summary)panel.append(el('div','history-entry',v.summary))
+  if(v.unknowns?.length)panel.append(el('p','muted','To clarify: '+v.unknowns.join(', ')))
+  panel.append(el('div','divider'),el('div','section-title','Shared patient history'))
+  const history=el('div');panel.append(history)
+  history.append(el('p','muted','Loading history…'))
+  const path=v.kind==='matched'?'matched-bookings/'+v.bookingId:'bookings/'+v.bookingId
+  post(path+'/context').then(data=>{
+    history.replaceChildren()
+    if(!data.entries.length)history.append(el('p','muted','No shared history yet.'))
+    for(const entry of data.entries){
+      const item=el('div','history-entry')
+      item.append(el('small','',entry.source+' · '+date(entry.createdAt)),document.createTextNode(entry.text))
+      history.append(item)
+    }
+  }).catch(()=>history.replaceChildren(el('p','error','History unavailable or access denied.')))
+  panel.append(el('div','divider'),el('div','section-title','Consultation note'))
+  const form=el('form'),note=el('textarea');note.required=true;note.maxLength=1000
+  note.placeholder='Record your consultation notes…';note.setAttribute('aria-label','Consultation note')
+  const draft=state.drafts.get(v.key)??{text:'',key:crypto.randomUUID()}
+  state.drafts.set(v.key,draft);note.value=draft.text
+  note.oninput=()=>{draft.text=note.value;draft.key=crypto.randomUUID()}
+  const actions=el('div','note-actions'),save=el('button','primary','Save note'),feedback=el('span','feedback')
+  save.type='submit';feedback.setAttribute('role','status');actions.append(save,feedback);form.append(note,actions);panel.append(form)
+  form.onsubmit=async e=>{
+    e.preventDefault();save.disabled=true;feedback.textContent='Saving…'
+    try{
+      await post(path+'/notes',{text:note.value,requestKey:draft.key})
+      draft.text='';draft.key=crypto.randomUUID();note.value='';feedback.textContent='Note saved.'
+      const data=await post(path+'/context');history.replaceChildren()
+      for(const entry of data.entries){
+        const item=el('div','history-entry');item.append(el('small','',entry.source+' · '+date(entry.createdAt)),document.createTextNode(entry.text));history.append(item)
+      }
+    }catch{feedback.textContent='Could not save or refresh. Check access and retry.'}
+    finally{save.disabled=false}
+  }
+  if(v.kind==='legacy' && ['scheduled','failed'].includes(v.state)){
+    panel.append(el('div','divider'))
+    const brief=el('button','secondary','Send voice briefing');brief.type='button';panel.append(brief)
+    const status=el('p','feedback');panel.append(status)
+    brief.onclick=async()=>{brief.disabled=true;try{const data=await post(path+'/brief');status.textContent='Briefing '+data.status;await reload(false)}catch{status.textContent='Voice service unavailable.'}finally{brief.disabled=false}}
+  }
+}
+async function fetchWorkspace(token,patientId){
+  const [matched,legacy]=await Promise.all([post('matched-bookings/list',{patientId},token),post('workspace/legacy',{patientId},token)])
+  return [...matched.bookings.map(b=>({...b,kind:'matched',key:'m-'+b.bookingId})),
+    ...legacy.bookings.map(b=>({...b,doctorName:b.doctor,kind:'legacy',key:'l-'+b.bookingId}))]
+    .sort((a,b)=>Date.parse(a.startsAt)-Date.parse(b.startsAt))
+}
+async function reload(showError=true){
+  if(!state.token){renderList();return}
+  const generation=++state.load
+  try{
+    const visits=await fetchWorkspace(state.token,state.patientId)
+    if(generation!==state.load)return
+    state.visits=visits
+    if(!visits.some(v=>v.key===state.selected)){
+      state.selected=visits[0]?.key??null;renderDetail(visits[0])
+    }
+    renderList()
+  }catch{if(showError) $('list').replaceChildren(el('p','error','Workspace unavailable. Check access and refresh.'))}
+}
+async function openWorkspace(token,patientId){
+  const visits=await fetchWorkspace(token,patientId)
+  state.token=token;state.patientId=patientId;state.visits=visits;state.selected=visits[0]?.key??null
+  state.drafts.clear();state.load++
+  $('access-label').textContent=state.demo && token==='demo-doctor-token'?'Demo workspace':'Workspace access'
+  renderList();renderDetail(visits[0])
+}
+$('access').onclick=()=>{
+  $('patient-id').value=state.patientId||'demo-patient';$('doctor-token').value='';$('access-error').textContent=''
+  $('access-dialog').showModal()
+}
+$('cancel').onclick=()=>$('access-dialog').close()
+$('access-form').onsubmit=async e=>{
+  e.preventDefault();$('access-error').textContent=''
+  try{await openWorkspace($('doctor-token').value,$('patient-id').value.trim());$('doctor-token').value='';$('access-dialog').close()}
+  catch{$('access-error').textContent='Access denied or clinic unavailable.'}
+}
+$('demo-access').onclick=()=>{$('doctor-token').value='demo-doctor-token';$('patient-id').value='demo-patient'}
+$('refresh').onclick=()=>reload()
+$('search').oninput=renderList;$('filter').onchange=renderList
+for(const button of document.querySelectorAll('.nav'))button.onclick=()=>{
+  state.view=button.dataset.view
+  for(const b of document.querySelectorAll('.nav'))b.classList.toggle('active',b===button)
+  const label=state.view==='overview'?'Overview':'Appointments'
+  $('crumb').textContent=label;$('page-title').textContent=state.view==='overview'?'Clinic overview':'Appointments'
+  $('page-subtitle').textContent=state.view==='overview'?'Manage appointments and review patient handoffs in one place.':'Review the schedule and open a patient handoff.'
+  document.querySelector('.metrics').hidden=state.view!=='overview'
+}
+renderList();renderDetail(null)
+fetch('workspace/config').then(r=>r.json()).then(async config=>{
+  state.demo=config.demo===true;$('demo-access').hidden=!state.demo
+  if(state.demo)await openWorkspace('demo-doctor-token','demo-patient')
+}).catch(()=>{})
+setInterval(()=>reload(false),15000)

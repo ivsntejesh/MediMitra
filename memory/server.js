@@ -132,6 +132,17 @@ export function createMemoryServer({path,credentials,telegramSecret,telegramBind
           return reply(200,{jsonrpc:'2.0',id:rpc.id,result})
         } catch { return reply(200,{jsonrpc:'2.0',id:rpc.id,error:{code:-32603,message:'Internal error'}}) }
       }
+      const matchedRecord=url.pathname.match(/^\/v1\/matched-bookings\/([\w-]+)\/(context|notes)$/)
+      if(req.method==='POST' && matchedRecord) {
+        try {
+          const booking=bookings.findForDoctor(actor,matchedRecord[1])
+          if(matchedRecord[2]==='context') return reply(200,store.context(actor,{patientId:booking.patientId}))
+          const input=await body()
+          if(!input || Object.keys(input).some(k=>!['text','requestKey'].includes(k))) throw new MemoryError(400,'invalid_input')
+          return reply(200,store.append(actor,{patientId:booking.patientId,encounterId:booking.intakeId,
+            kind:'doctor_note',text:input.text,requestKey:input.requestKey}))
+        } catch(e) { if(e.status && e.code) throw new MemoryError(e.status,e.code); throw e }
+      }
       if(req.method==='POST' && url.pathname==='/v1/matched-bookings/list') {
         const input=await body()
         try { return reply(200,{bookings:bookings.list(actor,input?.patientId)}) }

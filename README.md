@@ -11,6 +11,23 @@ The integrated demo also starts the shared memory MCP on port 3003. See
 [memory/README.md](memory/README.md) for doctor access, Telegram setup, tests
 and synthetic-data limitations. Use Node 22.13 or newer.
 
+## Web portals
+
+Run `node start-demo.js` from the repository root. Open the patient portal at
+http://127.0.0.1:3000 and the clinic workspace at
+http://127.0.0.1:3002/doctor. The patient portal also links to the clinic workspace
+when the real clinic service is connected.
+
+The clinic workspace supports appointment search, date filters, shared history
+and consultation notes. In the integrated synthetic demo, choose **Create
+sample visit** to populate the workspace through the mock matching and booking
+flow. Use **Workspace access** to select another synthetic patient. The demo
+credential is enabled automatically by the local launcher.
+
+The portal is a synthetic prototype. Production use requires verified patient
+and clinician identity, per-clinician authorization, secure deployment and
+health-data controls.
+
 ## Integrated rehearsal
 
 Install dependencies with `npm ci --prefix voice`, `npm ci --prefix clinic` and
