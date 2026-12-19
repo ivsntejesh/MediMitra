@@ -621,6 +621,7 @@ These are from the clinic directory. Pick any open time below.`);
           if (b.ok && b.data.status === 'confirmed') {
             await this.send(`✅ Appointment confirmed\n\nDoctor: ${slot.doctor}\nWhen: ${fmtIST(slot.startsAt)}\nLanguage: ${LANG_NAME[slot.language] || slot.language}\nBooking: ${b.data.bookingId}\n\n${slot.doctor} will get your summary before the visit, so you won't need to repeat yourself. Send /start for a new request.`);
             console.log(`[telegram] booked ${b.data.bookingId} intakeId=${this.intakeId}`);
+            watchDoctorQuestions(this, b.data.bookingId, { doctor: slot.doctor, startsAt: slot.startsAt });
             return;
           }
           const v = await this.choose(`The booking didn't go through (${b.data.error || b.status || 'network'}).`, [
@@ -669,6 +670,31 @@ These are from the clinic directory. Pick any open time below.`);
       await this.book(confirmed);
     }
 
+    // Questions the doctor asked on the briefing call that the summary did not
+    // answer. Each answer goes back to B as soon as it is given, so a /start
+    // part-way through keeps what was already answered.
+    async answerDoctorQuestions(bookingId, doctor, questions) {
+      const who = doctor || 'Your doctor';
+      await this.send(`🩺 ${who} has ${questions.length === 1 ? 'a question' : `${questions.length} questions`} before your visit (booking ${bookingId}).\n\nYour answers go straight to ${who}, so the visit can focus on you. Reply to each in a message, or tap a button if you're not sure.`);
+      let unsent = 0;
+      for (const [i, question] of questions.entries()) {
+        const head = questions.length > 1 ? `Question ${i + 1} of ${questions.length}\n\n` : '';
+        const answer = (await this.ask(head + question, ["I don't know", 'Skip'])).trim();
+        if (!answer || answer === 'Skip') continue;
+        if (await this.redFlagStop(answer)) return;
+        let sent = false;
+        for (let attempt = 0; attempt < 2 && !sent; attempt++) {
+          const r = await this.api('POST', `/voice/briefings/${encodeURIComponent(bookingId)}/answers`, { answers: [{ question, answer: answer.slice(0, 1000) }] });
+          sent = r.ok;
+        }
+        if (!sent) unsent++;
+      }
+      console.log(`[telegram] doctor questions answered booking=${bookingId} unsent=${unsent}`);
+      await this.send(unsent
+        ? `Thanks. I couldn't send ${unsent === 1 ? 'one answer' : `${unsent} answers`} to ${who}, so please mention ${unsent === 1 ? 'it' : 'them'} at your visit. Send /start for a new request.`
+        : `✅ Thanks. ${who} will see your answers before the visit. Send /start for a new request.`);
+    }
+
     // After a call: share the call summary and offer next steps.
     // Returns {summary, unknowns} to go on to booking, or null when finished.
     async afterCall(result) {
@@ -678,6 +704,7 @@ These are from the clinic directory. Pick any open time below.`);
         if (r.booking && r.booking.bookingId) {
           const b = r.booking;
           await this.send(`📞 Call summary\n\n📝 ${r.summary}\n\n✅ Booked during the call\nDoctor: ${b.doctor || 'Your doctor'}${b.startsAt ? `\nWhen: ${fmtIST(b.startsAt)}` : ''}\nBooking: ${b.bookingId}\n\nSend /start for a new request.`);
+          watchDoctorQuestions(this, b.bookingId, { doctor: b.doctor, startsAt: b.startsAt });
           return null;
         }
         const unknown = (r.unknowns || []).length ? `\n\nStill unknown: ${r.unknowns.join(', ')}` : '';
@@ -708,6 +735,47 @@ These are from the clinic directory. Pick any open time below.`);
         }
       }
     }
+  }
+
+  // After a booking, B briefs the doctor (ten minutes before the visit, or when
+  // the doctor asks for it). Questions the brief could not answer come back on
+  // GET /voice/briefings/:bookingId; ask the patient here once they are free.
+  // In memory only: a restart stops watching.
+  function watchDoctorQuestions(session, bookingId, { doctor, startsAt } = {}) {
+    if (!bookingId) return;
+    const chatId = session.chatId;
+    const visit = Date.parse(startsAt);
+    const until = (Number.isFinite(visit) ? visit : Date.now() + 3 * 864e5) + 2 * 3600e3;
+    let questions = null;
+    const tick = async () => {
+      if (Date.now() > until) return;
+      try {
+        if (!questions) {
+          const res = await fetch(`${local}/voice/briefings/${encodeURIComponent(bookingId)}`);
+          const data = res.ok ? await res.json() : null;
+          if (data && data.status === 'failed') return;
+          if (data && data.status === 'complete') {
+            questions = (data.questions || []).filter((q) => !(data.answers || []).some((a) => a.question === q));
+            if (!questions.length) return;
+            console.log(`[telegram] doctor asked ${questions.length} question(s) booking=${bookingId}`);
+          }
+        }
+        if (questions) {
+          const cur = sessions.get(chatId);
+          // Don't interrupt a conversation in progress; try again shortly.
+          if (!cur || cur.stopped || !cur.waiter) {
+            const s2 = new Session(chatId);
+            s2.intakeId = session.intakeId; s2.patientId = session.patientId; s2.language = session.language;
+            sessions.set(chatId, s2);
+            s2.answerDoctorQuestions(bookingId, doctor, questions)
+              .catch((e) => { if (!(e instanceof Stopped)) console.error('[telegram] doctor questions error', e.message); });
+            return;
+          }
+        }
+      } catch (_) { /* voice briefly down; try again */ }
+      setTimeout(tick, questions ? 20e3 : 60e3).unref();
+    };
+    setTimeout(tick, 5e3).unref();
   }
 
   // After a scheduled callback, B reports the result on GET /voice/scheduled-calls

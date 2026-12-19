@@ -124,4 +124,29 @@ function interpretIntake(execution) {
   };
 }
 
-module.exports = { bolnaClient, interpretIntake, extractions, E164, AGENT_LANGUAGES };
+// Doctor questions the brief could not answer, one per line or as a list.
+// Questions can contain commas, so only newlines, semicolons and "?" split them.
+function questionList(v) {
+  const raw = Array.isArray(v) ? v.map(String)
+    : typeof v === 'string' ? v.split(/\n|;|(?<=\?)\s+/) : [];
+  const seen = new Set();
+  return raw.map((s) => s.trim().replace(/^(?:[-*•]|\d+[.)])\s*/, '').slice(0, 300))
+    .filter((s) => s && !NONE.test(s) && !seen.has(s.toLowerCase()) && seen.add(s.toLowerCase()))
+    .slice(0, 5);
+}
+
+// Maps a finished Briefing call to the doctor's open questions for the patient.
+function interpretBriefing(execution) {
+  const status = execution?.status;
+  if (FAILED_STATUSES.has(status)) return { state: 'failed', error: execution.termination_reason || status };
+  if (status !== 'completed') return { state: 'pending' };
+  if (execution.answered_by_voice_mail || execution.termination_reason === 'voicemail_reached') {
+    return { state: 'failed', error: 'voicemail' };
+  }
+  const fields = extractions(execution.extracted_data);
+  return { state: 'complete', questions: questionList(fields.doctor_questions),
+    delivered: fields.briefing_delivered === undefined ? null : yes(fields.briefing_delivered),
+    doctorRequests: list(fields.doctor_requests).join(', ') || null };
+}
+
+module.exports = { bolnaClient, interpretIntake, interpretBriefing, questionList, extractions, E164, AGENT_LANGUAGES };

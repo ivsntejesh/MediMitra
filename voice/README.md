@@ -34,6 +34,28 @@ are matched ignoring case and spaces:
 - `corrections`: what the patient corrected during read-back.
 - `possible emergency`: yes/no. Returned to A as `possibleEmergency: true`.
 
+## Doctor questions → patient on Telegram (Briefing agent)
+
+When the doctor asks something on the briefing call that the brief does not
+answer, the agent says it will ask the patient, and reads the questions back
+before hanging up. Add this in the Briefing agent's Extractions tab:
+
+- `doctor questions`: every question the doctor asked about the patient that
+  the brief could not answer, rewritten as a short, plain-language question
+  to the patient, one per line. "none" if there were none.
+
+| Route | Behaviour |
+|-------|-----------|
+| `GET /briefings/:bookingId` | `{status, questions, answers}`. `pending` until the call is `completed` and extracted (checks Bolna at most every 15 s), then `complete` (up to 5 questions, possibly none) or `failed` (unanswered, voicemail, dial uncertain). In mock mode the simulated doctor asks about each item in the brief's `Unknown:` list. |
+| `POST /briefings/:bookingId/answers` | `{answers: [{question, answer}]}`; questions must be ones the doctor asked. Each answer is saved to the patient's record under the booked intake (`savedToRecord`), so it shows in the doctor's context. The same answer again is not re-saved. |
+
+The Telegram bot watches every booking it makes (or sees made during a call)
+until two hours after the visit, and asks the patient each question once
+they are not mid-conversation, with "I don't know" / "Skip" buttons. The
+watch lives in memory, so restarting `web` stops it. The briefing runs ten
+minutes before the visit, so the doctor's dashboard "brief now" trigger gives
+the patient more time to answer.
+
 ## Booking during the call
 
 `/tools/slots` and `/tools/book` let the Intake agent book through C instead

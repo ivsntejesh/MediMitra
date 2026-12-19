@@ -27,11 +27,11 @@ export function clinic({now=Date.now, slots=calendar(now()), schedule=setTimeout
   async function send(b,manual=false) {
     if(b.state!=='scheduled' && !(manual && b.state==='failed')) return
     b.state='sending'
-    const {bookingId,intakeId,brief}=b
+    const {bookingId,intakeId,brief,patientId}=b
     try {
       const r=await fetch(voice+'/briefings',{method:'POST',redirect:'error',
         headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(5000),
-        body:JSON.stringify({bookingId,intakeId,brief})})
+        body:JSON.stringify({bookingId,intakeId,brief,patientId})})
       const data=await r.json()
       if(r.status!==202 || data.bookingId!==bookingId ||
         !(data.status==='queued' && data.mode==='live' ||

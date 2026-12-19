@@ -42,6 +42,30 @@ module.exports = function voiceFixture() {
     res.status(202).json({ intakeId, status: 'pending', mode: 'mock' });
   });
 
+  // Doctor questions from the briefing call. The fixture clinic never briefs,
+  // so the first poll for a booking starts a simulated briefing whose doctor
+  // asks two sample questions 15 seconds later.
+  const briefings = new Map();
+  const SAMPLE_QUESTIONS = ['Are you taking any medicines right now? If yes, which ones?', 'Have you had this problem before?'];
+  r.get('/briefings/:bookingId', (req, res) => {
+    let b = briefings.get(req.params.bookingId);
+    if (!b) briefings.set(req.params.bookingId, b = { readyAt: Date.now() + 15e3, answers: [] });
+    const ready = Date.now() >= b.readyAt;
+    res.json({ bookingId: req.params.bookingId, status: ready ? 'complete' : 'pending', questions: ready ? SAMPLE_QUESTIONS : [], answers: b.answers });
+  });
+  r.post('/briefings/:bookingId/answers', (req, res) => {
+    const b = briefings.get(req.params.bookingId);
+    const answers = req.body && req.body.answers;
+    if (!b || Date.now() < b.readyAt) return res.status(404).json({ error: 'no_open_questions' });
+    if (!Array.isArray(answers) || !answers.every((a) => a && SAMPLE_QUESTIONS.includes(a.question) && typeof a.answer === 'string' && a.answer.trim()))
+      return res.status(400).json({ error: 'invalid_answers' });
+    for (const a of answers) {
+      b.answers = b.answers.filter((x) => x.question !== a.question).concat({ question: a.question, answer: a.answer.trim() });
+      console.log(`[voice-fixture] patient answered booking=${req.params.bookingId} "${a.question}" -> "${a.answer.trim()}"`);
+    }
+    res.json({ bookingId: req.params.bookingId, status: 'complete', questions: SAMPLE_QUESTIONS, answers: b.answers, savedToRecord: false });
+  });
+
   // Stand-ins for PR 4's Cal.com callbacks and emergency contacts.
   const scheduled = [];
   r.get('/scheduled-calls/slots', (req, res) => {

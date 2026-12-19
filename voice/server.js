@@ -1,7 +1,7 @@
 'use strict';
 const express = require('express');
 const {createHash,timingSafeEqual} = require('node:crypto');
-const {bolnaClient,interpretIntake,E164} = require('./bolna.js');
+const {bolnaClient,interpretIntake,interpretBriefing,E164} = require('./bolna.js');
 const digest = value=>createHash('sha256').update(value).digest('hex');
 const sameSecret = (a,b)=>typeof a==='string' && typeof b==='string' && timingSafeEqual(Buffer.from(digest(a)),Buffer.from(digest(b)));
 const validId = x => typeof x === 'string' && /^[\w-]{1,100}$/.test(x);
@@ -58,12 +58,13 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
   const fs=require('node:fs');
   if(briefingFile && fs.existsSync(briefingFile)){
     const saved=JSON.parse(fs.readFileSync(briefingFile,'utf8'));
-    for(const [id,entry] of Object.entries(saved)) briefings.set(id,{...entry,call:Promise.resolve()});
+    for(const [id,entry] of Object.entries(saved)) briefings.set(id,{questionsStatus:'pending',questions:[],answers:[],...entry,call:Promise.resolve()});
   }
   function saveBriefings(){
     if(!briefingFile) return;
     const saved=Object.fromEntries([...briefings].filter(([,e])=>e.executionId || e.uncertain)
-      .map(([id,e])=>[id,{intakeId:e.intakeId,executionId:e.executionId,uncertain:e.uncertain,result:e.result}]));
+      .map(([id,e])=>[id,{intakeId:e.intakeId,patientId:e.patientId,executionId:e.executionId,uncertain:e.uncertain,
+        questionsStatus:e.questionsStatus,questions:e.questions,answers:e.answers,delivered:e.delivered,doctorRequests:e.doctorRequests,error:e.error}]));
     const temp=briefingFile+'.tmp';
     fs.writeFileSync(temp,JSON.stringify(saved),{mode:0o600});
     fs.renameSync(temp,briefingFile);
@@ -215,23 +216,26 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
 
   // One doctor call per key (booking ID, or emergency-<intakeId>). Concurrent
   // retries share the same attempt. Resolves to the status for C's contract.
-  function placeBriefing(key, intakeId, brief) {
+  function placeBriefing(key, intakeId, brief, patientId) {
     if (!live) {
       if (!briefings.has(key)) {
-        briefings.set(key, { intakeId, brief });
+        const entry = { intakeId, brief, patientId, questionsStatus: 'pending', questions: [], answers: [] };
+        briefings.set(key, entry);
         log.log('[voice] simulated briefing', key);
+        // The simulated doctor asks about whatever the brief lists as unknown.
+        setTimeout(() => { entry.questionsStatus = 'complete'; entry.questions = mockQuestions(brief); }, mockDelayMs).unref?.();
       }
       return Promise.resolve({ status: 'simulated', mode: 'mock' });
     }
     let entry = briefings.get(key);
     if (!entry) {
-      entry = { intakeId, brief };
+      entry = { intakeId, brief, patientId, questionsStatus: 'pending', questions: [], answers: [] };
       entry.call = bolna.placeCall({
         agentId: live.briefingAgentId, to: live.doctorPhone, from: live.fromNumber,
         userData: { booking_id: key, brief },
       }).then(id => { entry.executionId = id; saveBriefings(); log.log('[voice] briefing call queued', key); }, err => {
         if (!err.uncertain) briefings.delete(key);
-        else { entry.uncertain=true; saveBriefings(); }
+        else { entry.uncertain = true; entry.questionsStatus = 'failed'; saveBriefings(); }
         log.error('[voice] briefing call not started', key, err.message, err.detail || '');
         throw err;
       });
@@ -241,16 +245,91 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
     if(entry.uncertain) return Promise.reject(Object.assign(new Error('briefing_status_unknown'),{uncertain:true}));
     return entry.call.then(() => ({ status: 'queued', mode: 'live' }));
   }
-  const briefEmergency = (intakeId, brief) => placeBriefing('emergency-' + intakeId, intakeId, brief);
+
+  // Questions the doctor asked on the briefing call that the brief could not
+  // answer. The patient channel (Telegram) asks the patient and posts back.
+  function mockQuestions(brief) {
+    const unknown = /Unknown: ([^.]+)\./.exec(brief || '');
+    return unknown ? unknown[1].split(',').map(s => s.trim()).filter(Boolean).slice(0, 5)
+      .map(u => `The doctor asked about "${u}". What can you tell them?`) : [];
+  }
+  function refreshBriefing(entry) {
+    if (!live || entry.questionsStatus !== 'pending' || !entry.executionId) return Promise.resolve();
+    if (entry.checking) return entry.checking;
+    if (now() - (entry.checkedAt || 0) < 15000) return Promise.resolve();
+    entry.checking = (async () => {
+      try {
+        const result = interpretBriefing(await bolna.getExecution(entry.executionId));
+        if (result.state === 'complete') Object.assign(entry, { questionsStatus: 'complete', questions: result.questions,
+          delivered: result.delivered, doctorRequests: result.doctorRequests });
+        else if (result.state === 'failed') Object.assign(entry, { questionsStatus: 'failed', error: result.error });
+        if (result.state !== 'pending') saveBriefings();
+      } catch (err) {
+        log.error('[voice] briefing check failed', err.message);
+      } finally { entry.checkedAt = now(); entry.checking = null; }
+    })();
+    return entry.checking;
+  }
+  // One view for the doctor dashboard (delivered, doctorRequests) and the
+  // patient channel (questions, answers).
+  const briefingView = (key, e) => ({ bookingId: key, ...(e.executionId ? { executionId: e.executionId } : {}),
+    status: e.questionsStatus, delivered: e.delivered ?? null, doctorRequests: e.doctorRequests ?? null,
+    questions: e.questions, answers: e.answers.map(({ question, answer }) => ({ question, answer })), ...(e.error ? { error: e.error } : {}) });
+
+  const briefEmergency = (intakeId, brief) => placeBriefing('emergency-' + intakeId, intakeId, brief, intakes.get(intakeId)?.patientId);
 
   app.post('/briefings', async (req, res) => {
-    const { bookingId, intakeId, brief } = req.body || {};
-    if (!validId(bookingId) || !validId(intakeId) || !validText(brief)) return res.status(400).json({ error: 'invalid_input' });
+    const { bookingId, intakeId, brief, patientId } = req.body || {};
+    if (!validId(bookingId) || !validId(intakeId) || !validText(brief) || (patientId != null && !validId(patientId)))
+      return res.status(400).json({ error: 'invalid_input' });
     try {
-      return res.status(202).json({ bookingId, ...(await placeBriefing(bookingId, intakeId, brief)) });
+      return res.status(202).json({ bookingId, ...(await placeBriefing(bookingId, intakeId, brief, patientId || intakes.get(intakeId)?.patientId)) });
     } catch (err) {
       return res.status(502).json({ error: err.uncertain ? 'briefing_status_unknown' : 'briefing_not_started' });
     }
+  });
+
+  // status: pending until the call ends and Bolna has extracted the doctor's
+  // open questions; complete (questions may be empty) or failed.
+  app.get('/briefings/:bookingId', async (req, res) => {
+    const entry = validId(req.params.bookingId) && briefings.get(req.params.bookingId);
+    if (!entry || !entry.questionsStatus) return res.status(404).json({ error: 'not_found' });
+    await refreshBriefing(entry);
+    res.json(briefingView(req.params.bookingId, entry));
+  });
+
+  // The patient's answers, one or more at a time. Each is saved to the
+  // patient's record under the booked intake, so the doctor sees it there.
+  // Re-sending the same answer is a no-op; a new answer replaces the old one.
+  app.post('/briefings/:bookingId/answers', async (req, res) => {
+    const key = req.params.bookingId;
+    const entry = validId(key) && briefings.get(key);
+    if (!entry || entry.questionsStatus !== 'complete') return res.status(404).json({ error: 'no_open_questions' });
+    const answers = req.body?.answers;
+    if (!Array.isArray(answers) || !answers.length || answers.length > 5 ||
+      !answers.every(a => entry.questions.includes(a?.question) && validText(a?.answer)))
+      return res.status(400).json({ error: 'invalid_answers' });
+    let saved = true;
+    for (const { question, answer } of answers) {
+      const text = answer.trim();
+      const prior = entry.answers.find(a => a.question === question);
+      if (prior?.answer === text && prior.saved) continue;
+      let ok = false;
+      try {
+        const shared = await memoryFor(entry.patientId);
+        if (shared && entry.patientId) {
+          await shared.update(entry.intakeId, `Patient's answer to the doctor's question "${question}": ${text}`,
+            'doctor-q-' + digest(key + '\n' + question + '\n' + text));
+          ok = true;
+        }
+      } catch { log.error('[voice] could not save patient answer to memory', key); }
+      saved = saved && ok;
+      if (prior) Object.assign(prior, { answer: text, saved: ok });
+      else entry.answers.push({ question, answer: text, saved: ok });
+    }
+    saveBriefings();
+    log.log('[voice] patient answered doctor questions', key, entry.answers.length + '/' + entry.questions.length);
+    res.json({ ...briefingView(key, entry), savedToRecord: saved });
   });
 
   // A and the Telegram bot call this when the chat stops for a possible
@@ -276,24 +355,6 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
     }
   });
 
-  app.get('/briefings/:bookingId', async (req,res)=>{
-    const entry=briefings.get(req.params.bookingId);
-    if(!entry) return res.status(404).json({error:'briefing_missing'});
-    if(!live) return res.json({bookingId:req.params.bookingId,status:'simulated'});
-    if(entry.result) return res.json(entry.result);
-    if(!entry.executionId) return res.json({bookingId:req.params.bookingId,status:'pending'});
-    try {
-      const execution=await bolna.getExecution(entry.executionId);
-      const {extractions}=require('./bolna');
-      const fields=extractions(execution.extracted_data);
-      const failed=['failed','busy','no-answer','stopped','canceled'].includes(execution.status) || execution.answered_by_voice_mail;
-      const result={bookingId:req.params.bookingId,executionId:entry.executionId,
-        status:failed?'failed':execution.status==='completed'?'complete':'pending',
-        delivered:fields.briefing_delivered??null,doctorRequests:fields.doctor_requests??null};
-      if(result.status==='complete' || result.status==='failed'){entry.result=result;saveBriefings()}
-      return res.json(result);
-    } catch { return res.status(503).json({error:'bolna_unavailable'}); }
-  });
 
   // Patient-chosen callback slots (Cal.com) dialled by the Bolna agent.
   const { scheduledCalls } = require('./scheduled-calls');

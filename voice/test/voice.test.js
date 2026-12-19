@@ -203,6 +203,55 @@ test('mock mode is unchanged: no Bolna calls, simulated briefing', async (t) => 
   assert.equal(f.calls.length, 0);
 });
 
+test('doctor questions from a live briefing call reach the patient and answers go to the record', async (t) => {
+  const f = fakes();
+  const saved = [];
+  const memory = Promise.resolve({ forPatient: id => ({ update: async (...args) => { saved.push([id, ...args]); return {}; } }) });
+  const { send, tick } = await start(t, { env: liveEnv, fetcher: f.fetcher, memory });
+  await send('POST', '/briefings', { bookingId: 'b1', intakeId: 'i1', patientId: 'p1', brief: 'Right knee pain. Unknown: medicines.' });
+  assert.equal(f.calls.at(-1).body.user_data.patient_id, undefined); // The doctor call carries no patient ID.
+  assert.deepEqual((await send('GET', '/briefings/b1')).data, { bookingId: 'b1', executionId: 'exec-1', status: 'pending', delivered: null, doctorRequests: null, questions: [], answers: [] });
+  f.executions.set('exec-1', completed({ Briefing: { 'Doctor questions': { objective: '1. Any knee injury before?\n2. Which painkillers, and how often? Does it swell' } } }));
+  tick(20000);
+  const done = (await send('GET', '/briefings/b1')).data;
+  assert.equal(done.status, 'complete');
+  assert.deepEqual(done.questions, ['Any knee injury before?', 'Which painkillers, and how often?', 'Does it swell']);
+  assert.equal((await send('POST', '/briefings/b1/answers', { answers: [{ question: 'Not asked?', answer: 'x' }] })).status, 400);
+  const r = await send('POST', '/briefings/b1/answers', { answers: [{ question: 'Any knee injury before?', answer: ' No, never ' }] });
+  assert.equal(r.data.savedToRecord, true);
+  assert.deepEqual(r.data.answers, [{ question: 'Any knee injury before?', answer: 'No, never' }]);
+  assert.equal(saved.length, 1);
+  assert.deepEqual(saved[0].slice(0, 3), ['p1', 'i1', `Patient's answer to the doctor's question "Any knee injury before?": No, never`]);
+  await send('POST', '/briefings/b1/answers', { answers: [{ question: 'Any knee injury before?', answer: 'No, never' }] });
+  assert.equal(saved.length, 1); // Same answer again is not saved twice.
+});
+
+test('briefing with no open questions, a failed call, and an unknown booking', async (t) => {
+  const f = fakes();
+  const { send, tick } = await start(t, { env: liveEnv, fetcher: f.fetcher });
+  assert.equal((await send('GET', '/briefings/nope')).status, 404);
+  await send('POST', '/briefings', { bookingId: 'b1', intakeId: 'i1', brief: 'x' });
+  await send('POST', '/briefings', { bookingId: 'b2', intakeId: 'i1', brief: 'x' });
+  f.executions.set('exec-1', completed({ Briefing: { doctor_questions: { objective: 'none' } } }));
+  f.executions.set('exec-2', { status: 'no-answer' });
+  tick(20000);
+  assert.deepEqual((await send('GET', '/briefings/b1')).data, { bookingId: 'b1', executionId: 'exec-1', status: 'complete', delivered: null, doctorRequests: null, questions: [], answers: [] });
+  assert.deepEqual((await send('GET', '/briefings/b2')).data.status, 'failed');
+  assert.equal((await send('POST', '/briefings/b2/answers', { answers: [{ question: 'q', answer: 'a' }] })).status, 404);
+});
+
+test('mock briefing asks about what the brief lists as unknown', async (t) => {
+  const { send } = await start(t, { env: {}, fetcher: fakes().fetcher });
+  await send('POST', '/briefings', { bookingId: 'b1', intakeId: 'i1', brief: 'Patient reports: knee pain. Unknown: Medicines, Allergies.' });
+  await new Promise(r => setTimeout(r, 30));
+  const q = (await send('GET', '/briefings/b1')).data;
+  assert.equal(q.status, 'complete');
+  assert.deepEqual(q.questions, ['The doctor asked about "Medicines". What can you tell them?', 'The doctor asked about "Allergies". What can you tell them?']);
+  const r = await send('POST', '/briefings/b1/answers', { answers: [{ question: q.questions[0], answer: 'None' }] });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.savedToRecord, false); // No patient ID, so nothing to save to.
+});
+
 test('live mode refuses to start without its settings', () => {
   assert.throws(() => createApp({ env: { VOICE_MODE: 'live' }, memory: Promise.resolve(null), log: quiet }), /BOLNA_API_KEY/);
   assert.throws(() => createApp({ env: { ...liveEnv, TEST_PATIENT_PHONE: '98765' }, memory: Promise.resolve(null), log: quiet }), /E\.164/);
