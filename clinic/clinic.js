@@ -1,0 +1,114 @@
+import {readFileSync} from 'node:fs'
+import {createHash,randomUUID} from 'node:crypto'
+const page = readFileSync(new URL('./doctor.html',import.meta.url))
+const minute = 60000
+export function calendar(now) {
+  return ['Dr A','Dr B'].map((doctor,i)=>({
+    doctor, slotId:'s'+(i+1), language:'en', languages:['en','kn'],
+    startsAt:new Date(Math.ceil(now/minute)*minute+(330+30+60*i)*minute)
+      .toISOString().slice(0,19)+'+05:30'
+  }))
+}
+const valid = x=>typeof x==='string' && x.trim().length>0 && x.length<=1000
+const id = x=>valid(x) && /^[\w-]{1,100}$/.test(x)
+const supportsLanguage = (slot,language)=>(slot.languages??[slot.language]).includes(language)
+const languageNames={en:'English',kn:'Kannada',hi:'Hindi'}
+const visitTime=new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',hour:'numeric',minute:'2-digit'})
+export function clinic({now=Date.now, slots=calendar(now()), schedule=setTimeout,
+  voice=process.env.VOICE_URL || 'http://127.0.0.1:3001', calendarBackend}={}) {
+  const bookings=new Map(), reserved=new Set()
+  let bookingQueue=Promise.resolve()
+  async function send(b,manual=false) {
+    if(b.state!=='scheduled' && !(manual && b.state==='failed')) return
+    b.state='sending'
+    const {bookingId,intakeId,brief}=b
+    try {
+      const r=await fetch(voice+'/briefings',{method:'POST',redirect:'error',
+        headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(5000),
+        body:JSON.stringify({bookingId,intakeId,brief})})
+      const data=await r.json()
+      if(r.status!==202 || data.bookingId!==bookingId ||
+        !(data.status==='queued' && data.mode==='live' ||
+          data.status==='simulated' && data.mode==='mock')) throw Error()
+      b.state=data.status
+    } catch { b.state='failed' }
+  }
+  return async (req,res)=>{
+    function reply(code,data) {
+      res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'})
+      res.end(JSON.stringify(data))
+    }
+    const error=(code,error)=>reply(code,{error})
+    try {
+      const {pathname,searchParams}=new URL(req.url,'http://localhost')
+      const route=req.method+' '+pathname
+      if(route==='GET /health') return reply(200,{ok:true})
+      if(route==='GET /doctor'){
+        res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'})
+        return res.end(page)
+      }
+      if(route==='GET /slots'){
+        const lang=searchParams.get('language')??'en'
+        const candidates=slots.filter(s=>supportsLanguage(s,lang) &&
+          !reserved.has(s.slotId) && Date.parse(s.startsAt)>now())
+        const available=calendarBackend?await calendarBackend.available(candidates):candidates
+        return reply(200,{slots:available.filter(s=>!reserved.has(s.slotId) && Date.parse(s.startsAt)>now())
+          .map(({slotId,doctor,startsAt})=>({slotId,doctor,language:lang,startsAt}))})
+      }
+      if(route==='GET /bookings') return reply(200,{bookings:[...bookings.values()]})
+      const trigger=route.match(/^POST \/bookings\/([\w-]+)\/brief$/)
+      if(trigger){
+        const b=bookings.get(trigger[1])
+        if(!b) return error(404,'booking_missing')
+        await send(b,true)
+        return b.state==='failed'?error(503,'voice_unavailable'):reply(200,{status:b.state})
+      }
+      if(route!=='POST /bookings') return error(404,'not_found')
+      let body=''
+      req.setEncoding('utf8')
+      for await(const chunk of req){
+        body+=chunk
+        if(body.length>16000) return error(400,'invalid_body')
+      }
+      let input
+      try { input=JSON.parse(body)??{} } catch { return error(400,'invalid_json') }
+      const {intakeId,slotId,language,summary,unknowns}=input
+      if(!id(intakeId)||!id(slotId)||!valid(language)||!valid(summary)||
+        !Array.isArray(unknowns)||!unknowns.every(valid)) return error(400,'invalid_booking')
+      const slot=slots.find(s=>s.slotId===slotId)
+      if(!slot) return error(404,'slot_missing')
+      if(!supportsLanguage(slot,language)) return error(400,'language_mismatch')
+      const confirmation=bookingId=>({bookingId,intakeId,slotId,status:'confirmed'})
+      // Serialize the recheck and Calendar write so competing requests cannot both confirm.
+      const previous=bookingQueue
+      let finish
+      bookingQueue=new Promise(resolve=>{finish=resolve})
+      await previous
+      try {
+        for(const b of bookings.values()) if(b.intakeId===intakeId){
+          if(b.slotId===slotId && b.language===language && b.summary===summary &&
+            JSON.stringify(b.unknowns)===JSON.stringify(unknowns)) return reply(200,confirmation(b.bookingId))
+          return error(409,'intake_already_booked')
+        }
+        const start=Date.parse(slot.startsAt)
+        if(reserved.has(slotId)||start<=now()) return error(409,'slot_taken')
+        const bookingId=calendarBackend
+          ?createHash('sha256').update(JSON.stringify([intakeId,slotId,language,summary,unknowns])).digest('hex').slice(0,32)
+          :randomUUID()
+        const calendarEvent=calendarBackend?await calendarBackend.reserve(slot,bookingId):{}
+        if(!calendarEvent) return error(409,'slot_taken')
+        const brief=`Your ${visitTime.format(start)} IST patient prefers ${languageNames[language]??language}. `+
+          'Patient reports: '+summary+(unknowns.length?' Unknown: '+unknowns.join(', ')+'.':'')
+        const b={doctor:slot.doctor,startsAt:slot.startsAt,language,
+          ...confirmation(bookingId),summary,unknowns,brief,state:'scheduled',...calendarEvent}
+        reserved.add(slotId)
+        bookings.set(bookingId,b)
+        console.log('Confirmed intake',intakeId)
+        schedule(()=>send(b),Math.max(0,start-10*minute-now()))?.unref?.()
+        return reply(201,confirmation(bookingId))
+      } finally { finish() }
+    } catch {
+      return error(503,'unavailable')
+    }
+  }
+}

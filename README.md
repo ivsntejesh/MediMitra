@@ -1,5 +1,19 @@
 # MediMitra
 
+## Integrated rehearsal
+
+Install dependencies with `npm ci --prefix voice`, `npm ci --prefix clinic` and
+`npm ci --prefix web`. Run `node start-demo.js` from the root. Open
+http://127.0.0.1:3000 for the patient and http://127.0.0.1:3002/doctor for the doctor.
+The launcher connects all three services with fixtures disabled in the web proxy.
+Voice calls are simulated. Calendar mode defaults to seeded slots and can be set
+to Google in `clinic/.env` using the instructions in `clinic/README.md`.
+Use `WEB_PORT`, `VOICE_PORT` and `CLINIC_PORT` to select free ports.
+
+For rehearsal, enter the knee concern, select a language, choose a simulated call,
+correct the summary, select a slot and open the doctor screen. Use Brief now to
+simulate the handoff. Repeat with Continue in chat and check that no call starts.
+
 AI patient intake demo for the Bolna hackathon: chat intake, Bolna voice call, doctor booking, and a doctor brief before the visit. Synthetic data only.
 
 | Folder   | Owner | Port | What it does |
