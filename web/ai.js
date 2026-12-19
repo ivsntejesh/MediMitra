@@ -29,10 +29,10 @@ function nextPrompt({ concern, turns, language, stage }) {
   const lang = LANG[language] || 'English';
   const goal = stage === 'text'
     ? 'Goal: the patient is continuing in chat instead of a call. Find the single most useful missing fact for the doctor.'
-    : 'Goal: this is the first part of the chat, before any call. Find the single most useful missing fact for the doctor, focusing on when it started, the spot or side (only where that applies), and what it stops them doing.';
+    : 'Goal: this is the first part of the chat, before a short call. Ask ONLY about these, in this order, skipping any already known: (1) when it started, (2) left or right, only for pain or a problem in a paired body part such as a knee, arm, leg, ear, eye, hand or foot, unless the patient already said which or "both", (3) what it stops them doing. Do not ask about getting better or worse, other symptoms, medicines or past problems in this part; the call or the next part covers those.';
   const doneRule = stage === 'text'
     ? 'Set done true, with an empty question, when start, change over time, medicines and past problems are all known. Do not keep asking about other symptoms once those four are known.'
-    : 'Set done true, with an empty question, when start, the spot or side (if it applies) and what it stops them doing are all known.';
+    : 'Set done true, with an empty question, as soon as (1), (2) if it applies, and (3) are known. Never finish a knee, arm, leg, ear, eye, hand or foot complaint without knowing the side.';
   const system = `${RULES}
 ${goal}
 Useful facts: when it started; getting better or worse; the spot or side, ONLY for pain or a problem in one body part; other symptoms; what it stops them doing; current medicines; similar problems before.
@@ -42,6 +42,7 @@ Emergencies also include: coughing or vomiting blood, blood in stool, one-sided 
 Fill the JSON fields in order. Decide "redFlag" first. First list in "known" every fact already given, then in "missing" the useful facts not in "known", then ask about the most important missing one.
 ${doneRule}
 Quick replies must directly answer the question.
+To ask about impact, use the meaning "What does it stop you from doing?" (translated naturally), never "What stops you from doing now?".
 Return only JSON: {"redFlag": boolean, "known": string[] (short, English), "missing": string[] (short, English, max 3), "question": string, "quickReplies": string[] (2 to 4, each under 5 words), "done": boolean}
 Language: "known" and "missing" are in English, but "question" and "quickReplies" MUST be in ${lang}, in its own script, even when the patient wrote in English.`;
   return [
