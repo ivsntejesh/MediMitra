@@ -20,7 +20,7 @@ const actionsEl = $('actions');
 const inputEl = $('input');
 const sendEl = $('send');
 
-const state = { intakeId: newIntakeId(), concern: '', details: '', language: 'en', turns: [], ai: false };
+const state = { intakeId: newIntakeId(), patientId: webPatientId(), concern: '', details: '', language: 'en', turns: [], ai: false };
 window.medimitra = state; // handy in devtools during the demo
 
 // ---------- rendering helpers ----------
@@ -134,6 +134,18 @@ function fmtIST(iso) {
     hour: 'numeric', minute: '2-digit', hour12: true,
   }).format(d);
   return s + ' IST';
+}
+
+// One synthetic patient per browser, kept across sessions so shared memory
+// links this browser's visits without mixing it with other patients.
+function webPatientId() {
+  try {
+    let id = localStorage.getItem('medimitra.patientId');
+    if (!id) { id = 'web-' + newIntakeId().slice(2); localStorage.setItem('medimitra.patientId', id); }
+    return id;
+  } catch (_) {
+    return 'web-' + newIntakeId().slice(2);
+  }
 }
 
 function newIntakeId() {
@@ -259,7 +271,7 @@ async function redFlagStop(text, force) {
 
 // Voice intake via B. Returns {summary, unknowns} or null to fall back to text.
 async function callIntake() {
-  const body = { intakeId: state.intakeId, concern: state.concern, details: state.details, language: state.language, consent: true, channel: 'web', transcript: transcript() };
+  const body = { intakeId: state.intakeId, concern: state.concern, details: state.details, language: state.language, consent: true, channel: 'web', patientId: state.patientId, transcript: transcript() };
   for (;;) {
     setStatus('Starting your call…');
     const start = await api('POST', '/voice/intakes', body);
@@ -320,7 +332,7 @@ async function textIntake() {
 
   const details = await draftDetails();
   state.details = details;
-  const body = { intakeId: state.intakeId, concern: state.concern, details, language: state.language, consent: false, channel: 'web', transcript: transcript() };
+  const body = { intakeId: state.intakeId, concern: state.concern, details, language: state.language, consent: false, channel: 'web', patientId: state.patientId, transcript: transcript() };
 
   for (;;) {
     const start = await api('POST', '/voice/intakes', body);
@@ -411,6 +423,7 @@ async function bookSlot(confirmed) {
 async function confirmBooking(slot, confirmed) {
   const body = {
     intakeId: state.intakeId, slotId: slot.slotId, language: slot.language || state.language,
+    patientId: state.patientId,
     summary: confirmed.summary, unknowns: confirmed.unknowns,
   };
   for (;;) {

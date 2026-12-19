@@ -1,4 +1,5 @@
 'use strict';
+const crypto = require('crypto');
 // Telegram patient channel (long polling, no public URL needed).
 // Runs the same intake as the web chat by calling this server's own routes
 // (/ai/*, /voice/*, /clinic/*), so fixtures, proxying and logs are shared.
@@ -85,6 +86,8 @@ function start({ port, aiEnabled }) {
     constructor(chatId) {
       this.chatId = chatId;
       this.intakeId = 'tg-' + Math.random().toString(36).slice(2, 12);
+      // Stable per Telegram chat, without exposing the raw chat id downstream.
+      this.patientId = 'tg-' + crypto.createHash('sha256').update('medimitra:' + chatId).digest('hex').slice(0, 16);
       this.concern = '';
       this.details = '';
       this.language = 'en';
@@ -250,7 +253,7 @@ function start({ port, aiEnabled }) {
     intakeBody(consent) {
       return {
         intakeId: this.intakeId, concern: this.concern, details: this.details, language: this.language, consent,
-        channel: 'telegram', transcript: this.transcript.slice(-24).map((m) => ({ role: m.role, text: String(m.text).slice(0, 200) })),
+        channel: 'telegram', patientId: this.patientId, transcript: this.transcript.slice(-24).map((m) => ({ role: m.role, text: String(m.text).slice(0, 200) })),
       };
     }
 
@@ -343,6 +346,7 @@ function start({ port, aiEnabled }) {
         })));
         const body = {
           intakeId: this.intakeId, slotId: slot.slotId, language: slot.language || this.language,
+          patientId: this.patientId,
           summary: confirmed.summary, unknowns: confirmed.unknowns,
         };
         for (;;) {

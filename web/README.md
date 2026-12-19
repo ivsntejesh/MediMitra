@@ -42,3 +42,7 @@ Note: `memory/` also has a Telegram webhook adapter. Don't register a webhook fo
 - `transcript`: the chat so far, `[{ "role": "patient" | "assistant", "text": "..." }]`, last 24 turns, 200 chars each
 
 `details` is the AI-drafted handoff line. B should put `transcript` and `details` into the Bolna agent's `user_data` so the call opens from what the patient already said.
+
+## Patient IDs for shared memory
+
+Intakes and bookings also carry an optional `patientId`: `web-<random>` kept in the browser's localStorage, or `tg-<hash of chat id>` for Telegram (stable per chat, raw chat id not shared). Today `voice/` and `clinic/` still use the single `MEMORY_PATIENT_ID=demo-patient` from `start-demo.js`, so memory is shared by everyone until they read `patientId` from the request and the memory demo credentials allow those IDs.
