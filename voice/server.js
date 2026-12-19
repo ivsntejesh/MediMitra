@@ -79,4 +79,20 @@ app.post('/briefings', (req, res) => {
   }
   res.status(202).json({ bookingId, status: 'simulated', mode: 'mock' });
 });
+// Patient-chosen callback slots (Cal.com) dialled by the Bolna agent.
+const { scheduledCalls } = require('./scheduled-calls');
+const callbacks = scheduledCalls({
+  contextFor: async intakeId => {
+    const record = intakeId ? intakes.get(intakeId) : null;
+    const shared = await memory.catch(() => null);
+    const ctx = shared ? await shared.context().catch(() => null) : null;
+    const history = (ctx?.entries || []).map(e => e.source + ': ' + e.text).join('\n');
+    return { summary: record?.summary, history };
+  },
+});
+callbacks.routes(app);
+callbacks.start();
+// Emergency: real numbers only, no simulated ambulance booking.
+const { emergencyRoutes } = require('./emergency');
+emergencyRoutes(app);
 app.listen(Number(process.env.PORT || 3001), '127.0.0.1', () => console.log('[voice] mock service ready'));
