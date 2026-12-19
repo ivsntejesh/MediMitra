@@ -286,6 +286,13 @@ async function draftDetails() {
 
 async function redFlagStop(text, force) {
   if (!force && !RED_FLAGS.test(text)) return false;
+  // B briefs the doctor with what triggered this and what the patient said so far.
+  api('POST', '/voice/emergencies', {
+    intakeId: state.intakeId, patientId: state.patientId, concern: state.concern || 'Not given',
+    details: (state.details || answersSoFar()).slice(0, 1000),
+    trigger: String(text || state.turns.at(-1)?.a || state.concern || '').slice(0, 1000),
+    language: state.language,
+  }).catch(() => {});
   error('This could be an emergency. Please call 108 (ambulance) or 112, or go to the nearest emergency department now. I have stopped booking so you are not delayed.');
   setStatus('Urgent: call 108 / 112');
   // Tap-to-call numbers from B's /emergency (108, 112, optional partner line).

@@ -99,11 +99,14 @@ test('live intake stays pending until completed, then returns extractions and sa
     Summary: { status: 'completed', subjective: 'Right knee pain since Saturday, worse going downstairs.' },
     Unknowns: { status: 'completed', subjective: 'Medicines, previous injuries' },
     'Possible emergency': { status: 'completed', objective: 'no' },
+    'Visit purpose': { status: 'completed', subjective: 'Wants advice on managing stairs.' },
+    'In person appointment': { status: 'completed', objective: 'Yes' },
   } }));
   tick(2000);
   const r = await send('GET', '/intakes/i1');
   assert.deepEqual(r.data, { intakeId: 'i1', status: 'complete', mode: 'live',
-    summary: 'Right knee pain since Saturday, worse going downstairs.', unknowns: ['Medicines', 'previous injuries'] });
+    summary: 'Right knee pain since Saturday, worse going downstairs.', unknowns: ['Medicines', 'previous injuries'],
+    visitPurpose: 'Wants advice on managing stairs.', inPersonAppointment: 'yes' });
   assert.equal(memoryUpdates.at(-1)[1], 'Right knee pain since Saturday, worse going downstairs.');
 });
 
@@ -237,4 +240,98 @@ test('patient IDs scope memory, block a different patient on the same intake and
   assert.deepEqual([other.status, other.data.error], [409, 'intake_patient_mismatch']);
   await send('POST', '/tools/book', { intake_id: 'i1', slot_id: 's1', language: 'en', summary: 'x', unknowns: '' }, { Authorization: 'Bearer tools-secret' });
   assert.equal(f.calls.find(c => c.url === CLINIC + '/bookings').body.patientId, 'web-abc');
+});
+
+test('visit purpose fields: unclear answers become not_sure', () => {
+  const r = interpretIntake(completed({ Intake: { summary: { subjective: 'Knee pain.' }, 'in person appointment': { objective: 'Not sure' } } }));
+  assert.equal(r.inPersonAppointment, 'not_sure');
+  assert.equal(r.visitPurpose, '');
+  assert.equal(interpretIntake(completed({ I: { summary: { subjective: 'x' }, in_person_appointment: { objective: 'No' } } })).inPersonAppointment, 'no');
+});
+
+// --- Emergencies: the doctor still gets a normal briefing call ---
+const briefingCalls = (f) => f.calls.filter(c => c.url === BOLNA + '/call' && c.body.agent_id === 'briefing-agent');
+
+test('an emergency found during the intake call briefs the doctor once, with what triggered it', async (t) => {
+  const f = fakes();
+  const { send, tick } = await start(t, { env: liveEnv, fetcher: f.fetcher });
+  await send('POST', '/intakes', intake);
+  Object.assign(f.executions.get('exec-1'), completed({ Intake: {
+    summary: { subjective: 'Knee pain since Saturday; today sudden chest pain while climbing stairs.' },
+    'possible emergency': { objective: 'Yes' },
+    'emergency reason': { subjective: 'Sudden chest pain spreading to the left arm' },
+    unknowns: { subjective: 'Medicines' },
+  } }));
+  const r = await send('GET', '/intakes/i1');
+  assert.deepEqual([r.data.status, r.data.possibleEmergency], ['complete', true]);
+  await new Promise(res => setImmediate(res));
+  const calls = briefingCalls(f);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.recipient_phone_number, '+912222222222');
+  assert.equal(calls[0].body.user_data.booking_id, 'emergency-i1');
+  const brief = calls[0].body.user_data.brief;
+  assert.match(brief, /^Possible emergency reported during the intake call; the patient was told to call 108 or 112/);
+  assert.match(brief, /What triggered it: Sudden chest pain spreading to the left arm\./);
+  assert.match(brief, /Patient reports: Knee pain since Saturday; today sudden chest pain while climbing stairs\./);
+  assert.match(brief, /Still unknown: Medicines\. Patient prefers Kannada\./);
+  tick(2000);
+  await send('GET', '/intakes/i1');
+  // A then shows the emergency stop and reports it too: no second doctor call.
+  const again = await send('POST', '/emergencies', { intakeId: 'i1', concern: 'knee pain', trigger: '' });
+  assert.deepEqual([again.status, again.data.status], [202, 'queued']);
+  assert.equal(briefingCalls(f).length, 1);
+});
+
+test('an emergency that ends the call before the read-back still completes and briefs with the chat details', async (t) => {
+  const f = fakes();
+  const { send } = await start(t, { env: liveEnv, fetcher: f.fetcher });
+  await send('POST', '/intakes', intake);
+  Object.assign(f.executions.get('exec-1'), completed({ Intake: {
+    summary: { subjective: '' }, 'possible emergency': { objective: 'Yes' },
+    'emergency reason': { subjective: 'Cannot breathe properly' },
+  } }));
+  const r = await send('GET', '/intakes/i1');
+  assert.equal(r.data.status, 'complete');
+  assert.equal(r.data.summary, 'The call stopped early for a possible emergency: Cannot breathe properly.');
+  await new Promise(res => setImmediate(res));
+  const brief = briefingCalls(f)[0].body.user_data.brief;
+  assert.match(brief, /What triggered it: Cannot breathe properly\. Patient said: knee pain\. stairs hurt\./);
+});
+
+test('no emergency means no doctor call from the intake', async (t) => {
+  const f = fakes();
+  const { send } = await start(t, { env: liveEnv, fetcher: f.fetcher });
+  await send('POST', '/intakes', intake);
+  Object.assign(f.executions.get('exec-1'), completed({ I: { summary: { subjective: 'Knee pain.' }, 'possible emergency': { objective: 'No' } } }));
+  await send('GET', '/intakes/i1');
+  await new Promise(res => setImmediate(res));
+  assert.equal(briefingCalls(f).length, 0);
+});
+
+test('a red flag in chat briefs the doctor with the trigger and what the patient said so far', async (t) => {
+  const f = fakes();
+  const { send } = await start(t, { env: liveEnv, fetcher: f.fetcher });
+  const body = { intakeId: 'tg-1', patientId: 'tg-abc', concern: 'fever', details: 'Fever since 2 days. Took paracetamol',
+    trigger: 'now I have chest pain and cannot breathe', language: 'ta' };
+  const r = await send('POST', '/emergencies', body);
+  assert.deepEqual(r.data, { intakeId: 'tg-1', status: 'queued', mode: 'live' });
+  const calls = briefingCalls(f);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.user_data.brief,
+    'Possible emergency reported in the chat; the patient was told to call 108 or 112, or go to the nearest emergency department. ' +
+    'What triggered it: now I have chest pain and cannot breathe. Patient said: fever. Fever since 2 days. Took paracetamol. Patient prefers Tamil.');
+  await send('POST', '/emergencies', body);
+  assert.equal(briefingCalls(f).length, 1, 'once per intake');
+  assert.equal((await send('POST', '/emergencies', { intakeId: 'x', concern: '' })).status, 400);
+});
+
+test('chat emergencies in mock mode are simulated, and another patient cannot use the intake', async (t) => {
+  const f = fakes();
+  const { send } = await start(t, { env: {}, fetcher: f.fetcher });
+  assert.equal((await send('POST', '/intakes', intake)).status, 202);
+  const other = await send('POST', '/emergencies', { intakeId: 'i1', patientId: 'web-2', concern: 'x' });
+  assert.equal(other.status, 409);
+  const r = await send('POST', '/emergencies', { intakeId: 'i1', concern: 'knee pain', trigger: 'fainted' });
+  assert.deepEqual(r.data, { intakeId: 'i1', status: 'simulated', mode: 'mock' });
+  assert.equal(f.calls.length, 0);
 });

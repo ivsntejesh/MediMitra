@@ -251,6 +251,13 @@ function start({ port, aiEnabled }) {
 
     async redFlagStop(text, force) {
       if (!force && !RED_FLAGS.test(text)) return false;
+      // B briefs the doctor with what triggered this and what the patient said so far.
+      this.api('POST', '/voice/emergencies', {
+        intakeId: this.intakeId, patientId: this.patientId, concern: this.concern || 'Not given',
+        details: String(this.details || this.answersSoFar() || '').slice(0, 1000),
+        trigger: String(text || this.turns.at(-1)?.a || this.concern || '').slice(0, 1000),
+        language: this.language,
+      }).catch(() => {});
       const r = await this.api('GET', '/voice/emergency');
       const contacts = (r.ok && Array.isArray(r.data.contacts) ? r.data.contacts : null)
         || [{ label: 'Ambulance (108)', tel: '108' }, { label: 'Emergency (112)', tel: '112' }];

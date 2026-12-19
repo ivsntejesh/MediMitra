@@ -87,6 +87,12 @@ function list(v) {
   return items.map((s) => String(s).trim().replace(/^[-*•]\s*/, '').slice(0, 200))
     .filter((s) => s && !NONE.test(s)).slice(0, 10);
 }
+// 'yes' | 'no' | 'not_sure' from the "in person appointment" extraction.
+function choice(v) {
+  if (v === true || v === false) return v ? 'yes' : 'no';
+  const s = typeof v === 'string' ? v.trim().toLowerCase() : '';
+  return s === 'yes' ? 'yes' : s === 'no' ? 'no' : 'not_sure';
+}
 const yes = (v) => v === true || (typeof v === 'string' && /^(yes|true|y)$/i.test(v.trim()));
 
 // Maps an execution to the intake contract. Never fills in answers that the
@@ -99,13 +105,21 @@ function interpretIntake(execution) {
     return { state: 'failed', error: 'voicemail' };
   }
   const fields = extractions(execution.extracted_data);
-  const summary = text(fields.summary) || text(execution.summary);
+  const possibleEmergency = yes(fields.possible_emergency);
+  const emergencyReason = text(fields.emergency_reason).slice(0, 300);
+  let summary = text(fields.summary) || text(execution.summary);
+  const stoppedEarly = !summary && possibleEmergency;
+  // An emergency can end the call before the read-back. Report that rather
+  // than failing, so the patient sees the emergency advice and the doctor is told.
+  if (!summary && possibleEmergency) summary = 'The call stopped early for a possible emergency' + (emergencyReason ? ': ' + emergencyReason.replace(/[.\s]+$/, '') : '') + '.';
   if (!summary) return { state: 'failed', error: 'no_summary' };
   return {
-    state: 'complete', summary,
+    state: 'complete', summary, emergencyReason, stoppedEarly,
     unknowns: list(fields.unknowns),
     corrections: list(fields.corrections),
-    possibleEmergency: yes(fields.possible_emergency),
+    possibleEmergency,
+    visitPurpose: text(fields.visit_purpose).slice(0, 300),
+    inPersonAppointment: choice(fields.in_person_appointment),
   };
 }
 

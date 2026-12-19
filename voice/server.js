@@ -6,6 +6,20 @@ const digest = value=>createHash('sha256').update(value).digest('hex');
 const sameSecret = (a,b)=>typeof a==='string' && typeof b==='string' && timingSafeEqual(Buffer.from(digest(a)),Buffer.from(digest(b)));
 const validId = x => typeof x === 'string' && /^[\w-]{1,100}$/.test(x);
 const validText = x => typeof x === 'string' && x.trim().length > 0 && x.length <= 1000;
+const LANGUAGE_NAMES = { en: 'English', hi: 'Hindi', kn: 'Kannada', ta: 'Tamil', te: 'Telugu' };
+
+// Normal doctor brief for a possible emergency: what triggered it plus
+// everything the patient said before it. Only facts that were reported.
+function emergencyBrief({ where, trigger, summary, concern, details, unknowns, language }) {
+  const end = s => String(s).trim().replace(/[.\s]+$/, '') + '.';
+  const parts = [`Possible emergency reported ${where === 'chat' ? 'in the chat' : 'during the intake call'}; the patient was told to call 108 or 112, or go to the nearest emergency department.`];
+  if (trigger) parts.push('What triggered it: ' + end(trigger));
+  const said = summary || [concern, details].filter(s => s && String(s).trim()).map(end).join(' ');
+  if (said) parts.push((summary ? 'Patient reports: ' : 'Patient said: ') + end(said));
+  if (unknowns?.length) parts.push('Still unknown: ' + end(unknowns.join(', ')));
+  if (LANGUAGE_NAMES[language]) parts.push(`Patient prefers ${LANGUAGE_NAMES[language]}.`);
+  return parts.join(' ').slice(0, 1000);
+}
 
 // VOICE_MODE=live places real Bolna calls, only to the test numbers in .env.
 // Anything else (the default) keeps the simulated calls.
@@ -55,6 +69,8 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
     if (record.status === 'complete') {
       out.summary = record.summary; out.unknowns = record.unknowns;
       if (record.possibleEmergency) out.possibleEmergency = true;
+      if (record.visitPurpose) out.visitPurpose = record.visitPurpose;
+      if (record.inPersonAppointment) out.inPersonAppointment = record.inPersonAppointment;
     }
     if (record.booking) out.booking = record.booking; // Booked during the call through C.
     if (record.status === 'failed') out.error = record.error;
@@ -76,8 +92,13 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
             if (shared) await shared.update(record.intakeId, result.summary, 'call-'+digest(record.executionId));
           } catch { log.error('[voice] could not save call summary to memory', record.intakeId); }
           Object.assign(record, {status:'complete', summary:result.summary, unknowns:result.unknowns,
-            corrections:result.corrections, possibleEmergency:result.possibleEmergency});
+            corrections:result.corrections, possibleEmergency:result.possibleEmergency,
+            visitPurpose:result.visitPurpose, inPersonAppointment:result.inPersonAppointment});
           log.log('[voice] intake complete', record.intakeId);
+          if (result.possibleEmergency) briefEmergency(record.intakeId, emergencyBrief({ where: 'call',
+            trigger: result.emergencyReason, summary: result.stoppedEarly ? '' : result.summary,
+            concern: record.concern, details: record.details, unknowns: result.unknowns, language: record.language }))
+            .catch(() => {}); // Logged inside; the patient's status is not held up.
         } else if (result.state === 'failed') {
           Object.assign(record, {status:'failed', error:result.error});
           log.log('[voice] intake failed', record.intakeId, result.error);
@@ -119,7 +140,7 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
       return res.status(202).json(view(record));
     }
     if (live) {
-      const record = { intakeId, patientId, status: 'pending', mode: 'live', startedAt: now(), concern, language };
+      const record = { intakeId, patientId, status: 'pending', mode: 'live', startedAt: now(), concern, details, language };
       intakes.set(intakeId, record);
       try {
         record.executionId = await bolna.placeCall({
@@ -134,7 +155,7 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
       log.log('[voice] intake call queued', intakeId);
       return res.status(202).json(view(record));
     }
-    const record = { intakeId, patientId, status: 'pending', mode: 'mock', concern, language };
+    const record = { intakeId, patientId, status: 'pending', mode: 'mock', concern, details, language };
     intakes.set(intakeId, record);
     log.log('[voice] intake', intakeId, 'mock');
     setTimeout(() => {
@@ -175,36 +196,64 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
     res.json(view(record));
   });
 
-  app.post('/briefings', async (req, res) => {
-    const { bookingId, intakeId, brief } = req.body || {};
-    if (!validId(bookingId) || !validId(intakeId) || !validText(brief)) return res.status(400).json({ error: 'invalid_input' });
+  // One doctor call per key (booking ID, or emergency-<intakeId>). Concurrent
+  // retries share the same attempt. Resolves to the status for C's contract.
+  function placeBriefing(key, intakeId, brief) {
     if (!live) {
-      if (!briefings.has(bookingId)) {
-        briefings.set(bookingId, { intakeId, brief });
-        log.log('[voice] simulated briefing', bookingId);
+      if (!briefings.has(key)) {
+        briefings.set(key, { intakeId, brief });
+        log.log('[voice] simulated briefing', key);
       }
-      return res.status(202).json({ bookingId, status: 'simulated', mode: 'mock' });
+      return Promise.resolve({ status: 'simulated', mode: 'mock' });
     }
-    // One call per booking. Concurrent retries share the same attempt.
-    let entry = briefings.get(bookingId);
+    let entry = briefings.get(key);
     if (!entry) {
       entry = { intakeId, brief };
       entry.call = bolna.placeCall({
         agentId: live.briefingAgentId, to: live.doctorPhone, from: live.fromNumber,
-        userData: { booking_id: bookingId, brief },
-      }).then(id => { entry.executionId = id; log.log('[voice] briefing call queued', bookingId); }, err => {
-        // A definite rejection allows "Brief now" to retry. If Bolna's answer was
-        // lost, the call may exist, so never redial that booking.
-        if (!err.uncertain) briefings.delete(bookingId);
-        log.error('[voice] briefing call not started', bookingId, err.message, err.detail || '');
+        userData: { booking_id: key, brief },
+      }).then(id => { entry.executionId = id; log.log('[voice] briefing call queued', key); }, err => {
+        // A definite rejection allows a retry. If Bolna's answer was lost,
+        // the call may exist, so never redial that key.
+        if (!err.uncertain) briefings.delete(key);
+        log.error('[voice] briefing call not started', key, err.message, err.detail || '');
         throw err;
       });
       entry.call.catch(()=>{});
-      briefings.set(bookingId, entry);
+      briefings.set(key, entry);
     }
+    return entry.call.then(() => ({ status: 'queued', mode: 'live' }));
+  }
+  const briefEmergency = (intakeId, brief) => placeBriefing('emergency-' + intakeId, intakeId, brief);
+
+  app.post('/briefings', async (req, res) => {
+    const { bookingId, intakeId, brief } = req.body || {};
+    if (!validId(bookingId) || !validId(intakeId) || !validText(brief)) return res.status(400).json({ error: 'invalid_input' });
     try {
-      await entry.call;
-      return res.status(202).json({ bookingId, status: 'queued', mode: 'live' });
+      return res.status(202).json({ bookingId, ...(await placeBriefing(bookingId, intakeId, brief)) });
+    } catch (err) {
+      return res.status(502).json({ error: err.uncertain ? 'briefing_status_unknown' : 'briefing_not_started' });
+    }
+  });
+
+  // A and the Telegram bot call this when the chat stops for a possible
+  // emergency. The doctor gets a normal briefing call with what triggered it
+  // and everything the patient said before. Once per intake, shared with an
+  // emergency found during the intake call.
+  app.post('/emergencies', async (req, res) => {
+    const { intakeId, patientId, concern, details, trigger, language } = req.body || {};
+    const optionalText = x => x == null || (typeof x === 'string' && x.length <= 1000);
+    if (!validId(intakeId) || !validText(concern) || !optionalText(details) || !optionalText(trigger) ||
+      (language != null && typeof language !== 'string') || (patientId != null && !validId(patientId)))
+      return res.status(400).json({ error: 'invalid_input' });
+    const record = intakes.get(intakeId);
+    if (record && record.patientId !== patientId) return res.status(409).json({ error: 'intake_patient_mismatch' });
+    const done = record?.status === 'complete';
+    const brief = emergencyBrief({ where: done && record.mode !== 'text' ? 'call' : 'chat', trigger,
+      summary: done ? record.summary : '', concern, details, unknowns: done ? record.unknowns : [],
+      language: language || record?.language });
+    try {
+      return res.status(202).json({ intakeId, ...(await briefEmergency(intakeId, brief)) });
     } catch (err) {
       return res.status(502).json({ error: err.uncertain ? 'briefing_status_unknown' : 'briefing_not_started' });
     }
