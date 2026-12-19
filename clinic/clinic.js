@@ -67,6 +67,16 @@ export function clinic({now=Date.now, slots=calendar(now()), schedule=setTimeout
         try { return reply(200,await memory.doctorContext(bearer)) }
         catch { return error(403,'doctor_access_denied') }
       }
+      const historyRoute=route.match(/^POST \/bookings\/([\w-]+)\/context$/)
+      if(historyRoute) {
+        if(!memory) return error(503,'memory_unavailable')
+        const b=bookings.get(historyRoute[1])
+        if(!b) return error(404,'booking_missing')
+        const bearer=req.headers.authorization?.match(/^Bearer (.+)$/)?.[1]
+        if(!bearer) return error(401,'doctor_credential_required')
+        try { return reply(200,await (b.patientId?memory.forPatient(b.patientId):memory).doctorContext(bearer)) }
+        catch { return error(403,'doctor_access_denied') }
+      }
       const noteRoute=route.match(/^POST \/bookings\/([\w-]+)\/notes$/)
       if(noteRoute) {
         if(!memory) return error(503,'memory_unavailable')
@@ -79,7 +89,7 @@ export function clinic({now=Date.now, slots=calendar(now()), schedule=setTimeout
         let data
         try { data=JSON.parse(raw) } catch { return error(400,'invalid_json') }
         if(!valid(data?.text) || !id(data?.requestKey)) return error(400,'invalid_note')
-        try { return reply(200,await memory.doctorNote(b.intakeId,data.text,data.requestKey,bearer)) }
+        try { return reply(200,await (b.patientId?memory.forPatient(b.patientId):memory).doctorNote(b.intakeId,data.text,data.requestKey,bearer)) }
         catch { return error(503,'note_not_saved_check_credential') }
       }
       const trigger=route.match(/^POST \/bookings\/([\w-]+)\/brief$/)
@@ -98,8 +108,8 @@ export function clinic({now=Date.now, slots=calendar(now()), schedule=setTimeout
       }
       let input
       try { input=JSON.parse(body)??{} } catch { return error(400,'invalid_json') }
-      const {intakeId,slotId,language,summary,unknowns}=input
-      if(!id(intakeId)||!id(slotId)||!valid(language)||!valid(summary)||
+      const {intakeId,slotId,language,summary,unknowns,patientId}=input
+      if((patientId!==undefined && !id(patientId)) || !id(intakeId)||!id(slotId)||!valid(language)||!valid(summary)||
         !Array.isArray(unknowns)||!unknowns.every(valid)) return error(400,'invalid_booking')
       const slot=slots.find(s=>s.slotId===slotId)
       if(!slot) return error(404,'slot_missing')
@@ -112,7 +122,7 @@ export function clinic({now=Date.now, slots=calendar(now()), schedule=setTimeout
       await previous
       try {
         for(const b of bookings.values()) if(b.intakeId===intakeId){
-          if(b.slotId===slotId && b.language===language && b.summary===summary &&
+          if(b.slotId===slotId && b.patientId===patientId && b.language===language && b.summary===summary &&
             JSON.stringify(b.unknowns)===JSON.stringify(unknowns)) return reply(200,confirmation(b.bookingId))
           return error(409,'intake_already_booked')
         }
@@ -125,7 +135,7 @@ export function clinic({now=Date.now, slots=calendar(now()), schedule=setTimeout
         if(!calendarEvent) return error(409,'slot_taken')
         const brief=`Your ${visitTime.format(start)} IST patient prefers ${languageNames[language]??language}. `+
           'Patient reports: '+summary+(unknowns.length?' Unknown: '+unknowns.join(', ')+'.':'')
-        const b={doctor:slot.doctor,startsAt:slot.startsAt,language,
+        const b={doctor:slot.doctor,startsAt:slot.startsAt,language,patientId,
           ...confirmation(bookingId),summary,unknowns,brief,state:'scheduled',...calendarEvent}
         reserved.add(slotId)
         bookings.set(bookingId,b)

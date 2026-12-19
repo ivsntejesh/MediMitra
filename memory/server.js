@@ -6,10 +6,10 @@ import { matchingTools } from '../clinic/doctor-matching.js'
 import { createMatchedBookings } from '../clinic/matched-bookings.js'
 
 export const demoCredentials = [
-  {token:'demo-voice-token',id:'voice-demo',role:'voice',patients:['demo-patient']},
-  {token:'demo-intake-token',id:'intake-demo',role:'intake',patients:['demo-patient']},
-  {token:'demo-doctor-token',id:'doctor-demo',role:'doctor',patients:['demo-patient']},
-  {token:'demo-telegram-token',id:'telegram-demo',role:'telegram',patients:['demo-patient']}
+  {token:'demo-voice-token',id:'voice-demo',role:'voice',patients:['demo-patient'],syntheticChannels:true},
+  {token:'demo-intake-token',id:'intake-demo',role:'intake',patients:['demo-patient'],syntheticChannels:true},
+  {token:'demo-doctor-token',id:'doctor-demo',role:'doctor',patients:['demo-patient'],syntheticChannels:true},
+  {token:'demo-telegram-token',id:'telegram-demo',role:'telegram',patients:['demo-patient'],syntheticChannels:true}
 ]
 const equal = (a,b) => typeof a==='string' && typeof b==='string' && Buffer.byteLength(a)===Buffer.byteLength(b) &&
   timingSafeEqual(Buffer.from(a),Buffer.from(b))

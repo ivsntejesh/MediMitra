@@ -103,7 +103,7 @@ B calls `POST /tools/book-doctor` with the voice tools bearer secret. Example:
 }
 ```
 
-B's bridge adds the configured demo patient ID and a stable request key,
+B's bridge resolves the patient ID from the known intake and adds a stable request key,
 then calls C's `POST /matched-bookings`. C forwards to its clinic-owned
 reservation store in the shared service. The response includes `bookingId`,
 `doctorId`, `doctorName`, `slotId`, `startsAt`, `timezone`,
@@ -117,11 +117,11 @@ The MCP equivalent `book_matched_doctor` and shared HTTP route
 `POST /v1/matched-bookings` require `patientId` and `requestKey` as well.
 Use a stable request key for retries. The clinic dashboard at `/doctor`
 can load matched appointments with a doctor credential through
-`POST /matched-bookings/list`. The demo uses the configured
-`MEMORY_PATIENT_ID` for this view.
+`POST /matched-bookings/list`. Enter the synthetic patient ID for this view. The demo defaults to `demo-patient`.
 
-The example Bolna configuration uses the system call SID as the demo intake
-ID. Before live use, bind it to a verified patient and durable intake on the
+The example Bolna configuration uses the system call SID as the intake
+ID. The local launcher permits a fixed demo fallback through
+`ALLOW_DEMO_PATIENT_FALLBACK=1`. Disable that fallback outside the demo. Before live use, bind it to a verified patient and durable intake on the
 server, and verify the actual Bolna substitution in a test call. The current
 confirmation flag is supplied by the agent and is suitable for the mock only.
 Live booking needs a trusted confirmation workflow, authenticated identity,

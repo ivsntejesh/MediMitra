@@ -39,7 +39,7 @@ try {
   const voicePort=await freePort(),clinicPort=await freePort()
   const voice='http://127.0.0.1:'+voicePort,clinic='http://127.0.0.1:'+clinicPort
   const env={...process.env,MEMORY_URL:mem,MEMORY_PATIENT_ID:'demo-patient',VOICE_URL:voice,CLINIC_URL:clinic,
-    VOICE_CALLBACK_SECRET:'test-callback',VOICE_TOOLS_SECRET:'test-tools',CALENDAR_MODE:'seed'}
+    VOICE_CALLBACK_SECRET:'test-callback',VOICE_TOOLS_SECRET:'test-tools',ALLOW_DEMO_PATIENT_FALLBACK:'1',CALENDAR_MODE:'seed'}
   for(const [folder,extra] of [['voice',{PORT:String(voicePort),MEMORY_TOKEN:'demo-voice-token'}],
     ['clinic',{CLINIC_PORT:String(clinicPort),MEMORY_TOKEN:'demo-intake-token'}]]) {
     children.push(spawn(process.execPath,['server.js'],{cwd:join(root,folder),env:{...env,...extra},stdio:'ignore'}))
@@ -69,6 +69,16 @@ try {
   assert.deepEqual(history.entries.map(e=>e.text),['Telegram report','Voice concern','Call report','Doctor follow-up'])
   const voiceHistory=await request(mem,'/v1/context',{patientId:'demo-patient'},'demo-voice-token')
   assert.equal(voiceHistory.entries.at(-1).kind,'doctor_note')
+  await request(voice,'/intakes',{intakeId:'call-web',patientId:'web-0123456789',concern:'Separate report',language:'en',consent:true})
+  const separate=await request(mem,'/v1/context',{patientId:'web-0123456789'},'demo-voice-token')
+  assert.equal(separate.entries[0].text,'Separate report')
+  const original=await request(mem,'/v1/context',{patientId:'demo-patient'},'demo-voice-token')
+  assert.ok(!original.entries.some(e=>e.text==='Separate report'))
+  const webSelection={...selection,intakeId:'call-web',slotId:chosen.slots[1].slotId}
+  const webBooking=await request(voice,'/tools/book-doctor',webSelection,'test-tools')
+  assert.equal(webBooking.patientId,'web-0123456789')
+  const webDashboard=await request(clinic,'/matched-bookings/list',{patientId:'web-0123456789'},'demo-doctor-token')
+  assert.equal(webDashboard.bookings[0].bookingId,webBooking.bookingId)
   console.log('Cross-channel integration passed')
 } finally {
   await Promise.all(children.map(c=>new Promise(r=>{if(c.exitCode!==null) return r();c.once('exit',r);c.kill()})))

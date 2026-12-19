@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { chmodSync } from 'node:fs'
 import { randomBytes, randomUUID, createHash } from 'node:crypto'
+import { patientAllowed } from '../memory/store.js'
 import { doctors, createDoctorMatcher } from './doctor-matching.js'
 
 const validId=x=>typeof x==='string' && /^[a-zA-Z0-9_-]{1,100}$/.test(x)
@@ -54,7 +55,7 @@ export function createMatchedBookings(path,{now=Date.now}={}) {
     if(!validId(patientId) || !validId(intakeId) || !validId(doctorId) || !validId(slotId) ||
       !validId(requestKey) || typeof shortlistToken!=='string' || shortlistToken.length>2000 || confirmed!==true)
       fail(400,'confirmation_and_valid_fields_required')
-    if(!actor.patients.includes(patientId)) fail(403,'patient_forbidden')
+    if(!patientAllowed(actor,patientId)) fail(403,'patient_forbidden')
     const fingerprint=createHash('sha256').update(JSON.stringify([patientId,intakeId,doctorId,slotId,shortlistToken,confirmed])).digest('hex')
     db.exec('BEGIN IMMEDIATE')
     try {
@@ -78,7 +79,7 @@ export function createMatchedBookings(path,{now=Date.now}={}) {
     } catch(e){db.exec('ROLLBACK');throw e}
   }
   function list(actor,patientId) {
-    if(actor.role!=='doctor' || !validId(patientId) || !actor.patients.includes(patientId)) fail(403,'patient_forbidden')
+    if(actor.role!=='doctor' || !validId(patientId) || !patientAllowed(actor,patientId)) fail(403,'patient_forbidden')
     return db.prepare('SELECT b.*,s.starts_at FROM match_bookings b JOIN match_slots s USING(slot_id) WHERE patient_id=? ORDER BY s.starts_at')
       .all(patientId).map(view)
   }
