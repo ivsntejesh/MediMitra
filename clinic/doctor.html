@@ -35,6 +35,15 @@ async function refresh(){
  add('h2',b.doctor+' · '+date(b.startsAt))
  add('small','Preferred language · '+(languages[b.language]||b.language)).className='meta'
  add('small','Booking '+b.bookingId+' · Intake '+b.intakeId)
+ if(b.calendarEventId){
+ const calendarInfo=add('p','Google Calendar confirmed')
+ if(b.calendarEventUrl && URL.canParse(b.calendarEventUrl)){
+ const url=new URL(b.calendarEventUrl)
+ if(url.protocol==='https:' && ['calendar.google.com','www.google.com'].includes(url.hostname)){
+ const link=document.createElement('a');link.href=url.href;link.target='_blank';link.rel='noopener';link.textContent=' · Open calendar event';calendarInfo.append(link)
+ }
+ }
+ }
  add('h3','Patient-reported history')
  add('p',b.summary)
  add('h3','Unknowns to clarify')

@@ -1,5 +1,20 @@
 {
-  "name":"medimitra-clinic","private":true,"type":"module","engines":{"node":">=20"},
-  "scripts":{"start":"node server.js","test":"node --test","demo":"node demo.js"},
-  "dependencies":{"express":"^5.1.0"}
+  "name": "medimitra-clinic",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test",
+    "demo": "node demo.js",
+    "calendar:auth": "node calendar-auth.js",
+    "calendar:live": "node --env-file=.env server.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "^2.6.0",
+    "express": "^5.1.0",
+    "google-auth-library": "^11.4.1"
+  }
 }

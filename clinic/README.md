@@ -4,8 +4,7 @@ Synthetic demo only. Run Node 20+, npm install, npm test and npm start here.
 Visit http://127.0.0.1:3002/doctor or /clinic/doctor through A's prefix-stripping proxy.
 Restart to clear all bookings and seed two appointments 30 and 90 minutes ahead,
 each available in English or Kannada. A booking reserves the slot in both languages.
-Replace calendar() with a slot snapshot via clinic({slots}) for a test calendar.
-Reservations are process-local. Do not expose the dashboard or use real patient data.
+Seeded reservations are process-local. Do not expose the dashboard or use real patient data.
 
     curl 'http://127.0.0.1:3002/slots?language=en'
     curl -H 'Content-Type: application/json' -d '{"intakeId":"i1","slotId":"s1","language":"en","summary":"Right knee pain since Saturday, worse on stairs.","unknowns":["Medicines"]}' http://127.0.0.1:3002/bookings
@@ -30,3 +29,33 @@ http://127.0.0.1:3012/doctor instead.
 
 For team integration, stop the standalone demo and use `npm start`, with B
 running on port 3001. Set `VOICE_URL` if B uses another loopback port.
+
+## Google Calendar MCP mode
+
+The clinic connects to [Google's official remote Calendar MCP server](https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server).
+Create two dedicated secondary test calendars for Dr A and Dr B in Google Calendar.
+Create an agent-enabled Desktop OAuth client in Google Cloud, with the Calendar API
+and Calendar MCP service enabled. Save its downloaded client JSON as `.calendar-oauth.json`
+in this directory, then run `npm run calendar:auth` and complete the browser consent.
+The resulting refresh token is stored in `.calendar-token.json` with restricted permissions.
+Both files and `.env` are excluded from Git. Google event OAuth access is account-wide;
+the clinic uses only the two explicitly configured test calendar IDs.
+
+Copy `.env.example` to `.env`, set `CALENDAR_MODE=google`, and configure
+`GOOGLE_CALENDAR_DR_A` and `GOOGLE_CALENDAR_DR_B` with the two dedicated calendar IDs.
+For the standalone testing port, set `CLINIC_PORT=3013`. For team integration use 3002.
+Run `npm run calendar:live`.
+
+The service offers ten candidate 30-minute slots (five per doctor) in IST and filters
+them against Calendar MCP `list_events`. It rechecks the selected time before
+`create_event` and confirms the appointment only after Google returns its event ID.
+Booking requests are serialized inside this process, and the calendar event title
+contains a stable opaque booking ID to reconcile an ambiguous create response.
+Events contain no patient details, have no guests or reminders, and are marked busy.
+The doctor dashboard shows the Calendar confirmation and links to the actual event.
+
+On provider failure, the relevant endpoint returns 503. A busy slot returns 409.
+Calendar events persist across clinic restarts, while intake history and briefing jobs
+are in memory. Google Calendar permits overlapping event creation, so competing writes
+from outside this clinic process can still race the recheck. Use only the two dedicated
+test calendars during rehearsal.

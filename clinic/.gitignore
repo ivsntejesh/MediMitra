@@ -1,2 +1,4 @@
 node_modules/
 .env
+.calendar-oauth.json
+.calendar-token.json
