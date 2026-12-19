@@ -199,6 +199,15 @@ async function main() {
   }
   if (!result) result = await textIntake();
 
+  if (result.possibleEmergency && await redFlagStop('', true)) return;
+  if (result.booking && result.booking.bookingId) {
+    // B's agent already booked through C during the call: show it, skip our booking step.
+    bot(`Here's what the doctor will see: ${result.summary}`);
+    showConfirmation({ doctor: result.booking.doctor || 'Your doctor', startsAt: result.booking.startsAt, language: state.language },
+      { bookingId: result.booking.bookingId }, { summary: result.summary });
+    return;
+  }
+
   const confirmed = await reviewSummary(result);
   await bookSlot(confirmed);
 }
@@ -405,7 +414,8 @@ async function pollIntake(mode, waitingText) {
       await sleep(POLL_MS);
       const r = await api('GET', `/voice/intakes/${encodeURIComponent(state.intakeId)}`);
       if (r.ok && r.data.status === 'complete') {
-        return { result: { summary: r.data.summary || '', unknowns: r.data.unknowns || [], mode: r.data.mode || mode } };
+        return { result: { summary: r.data.summary || '', unknowns: r.data.unknowns || [], mode: r.data.mode || mode,
+          booking: r.data.booking || null, possibleEmergency: Boolean(r.data.possibleEmergency) } };
       }
       if (r.ok && r.data.status === 'failed') {
         return { failed: true, why: `The call didn't complete${r.data.error ? ` (${r.data.error})` : ''}.` };
@@ -550,7 +560,7 @@ function showConfirmation(slot, booking, confirmed) {
   card.className = 'card';
   const rows = [
     ['Doctor', slot.doctor],
-    ['When', fmtIST(slot.startsAt)],
+    ['When', slot.startsAt ? fmtIST(slot.startsAt) : 'To be confirmed'],
     ['Language', LANG_NAME[slot.language] || slot.language],
     ['Booking', booking.bookingId],
   ];

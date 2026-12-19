@@ -340,7 +340,7 @@ function start({ port, aiEnabled }) {
         await sleep(POLL_MS);
         this.check();
         const r = await this.api('GET', `/voice/intakes/${encodeURIComponent(this.intakeId)}`);
-        if (r.ok && r.data.status === 'complete') return { result: { summary: r.data.summary || '', unknowns: r.data.unknowns || [] } };
+        if (r.ok && r.data.status === 'complete') return { result: { summary: r.data.summary || '', unknowns: r.data.unknowns || [], booking: r.data.booking || null, possibleEmergency: Boolean(r.data.possibleEmergency) } };
         if (r.ok && r.data.status === 'failed') return { why: `The call didn't complete${r.data.error ? ` (${r.data.error})` : ''}.` };
         if (!r.ok && r.status !== 0 && r.status !== 503) return { why: `Couldn't check the call (${r.data.error || r.status}).` };
       }
@@ -467,6 +467,12 @@ function start({ port, aiEnabled }) {
         result = await this.callIntake();
       }
       if (!result) result = await this.textIntake();
+      if (result.possibleEmergency && await this.redFlagStop('', true)) return;
+      if (result.booking && result.booking.bookingId) {
+        const b = result.booking;
+        await this.send(`✅ Booked during the call\n\n📝 ${result.summary}\n\nDoctor: ${b.doctor || 'Your doctor'}${b.startsAt ? `\nWhen: ${fmtIST(b.startsAt)}` : ''}\nBooking: ${b.bookingId}\n\nSend /start for a new request.`);
+        return;
+      }
       const confirmed = await this.review(result);
       await this.book(confirmed);
     }
