@@ -18,6 +18,7 @@ const LANGS = [
 const LANG_NAME = Object.fromEntries(LANGS.map((l) => [l.code, l.label.split(' ').pop()]));
 const RED_FLAGS = /(chest pain|can'?t breathe|cannot breathe|difficulty breathing|unconscious|fainted|seizure|heavy bleeding|bleeding a lot|stroke|face droop|suicid|kill myself|overdose)/i;
 const POLL_MS = 2000;
+const SCHEDULED_POLL_MS = 5000; // loopback only, so cheap
 const POLL_LIMIT_MS = { live: 5 * 60 * 1000, mock: 60 * 1000, text: 60 * 1000 };
 
 class Stopped extends Error {}
@@ -365,10 +366,12 @@ function start({ port, aiEnabled }) {
 
     async pollIntake(mode) {
       const deadline = Date.now() + (POLL_LIMIT_MS[mode] || POLL_LIMIT_MS.mock);
+      let toldEnded = false;
       while (Date.now() < deadline) {
         await sleep(POLL_MS);
         this.check();
         const r = await this.api('GET', `/voice/intakes/${encodeURIComponent(this.intakeId)}`);
+        if (r.ok && r.data.callEnded && !toldEnded) { toldEnded = true; await this.send('✅ Call ended. Preparing your summary, this takes a few seconds…'); }
         if (r.ok && r.data.status === 'complete') return { result: { summary: r.data.summary || '', unknowns: r.data.unknowns || [], booking: r.data.booking || null, possibleEmergency: Boolean(r.data.possibleEmergency) } };
         if (r.ok && r.data.status === 'failed') return { why: `The call didn't complete${r.data.error ? ` (${r.data.error})` : ''}.` };
         if (!r.ok && r.status !== 0 && r.status !== 503) return { why: `Couldn't check the call (${r.data.error || r.status}).` };
@@ -556,6 +559,7 @@ function start({ port, aiEnabled }) {
     if (!uid) return;
     const chatId = session.chatId;
     const until = Date.parse(startsAt) + 45 * 60e3;
+    let toldEnded = false;
     const tick = async () => {
       if (Date.now() > until) return;
       try {
@@ -565,6 +569,10 @@ function start({ port, aiEnabled }) {
         if (call && ['failed', 'cancelled'].includes(call.state)) {
           await tg('sendMessage', { chat_id: chatId, text: `Your scheduled call didn't go through${call.error ? ` (${call.error})` : ''}. Send /start to try again.` });
           return;
+        }
+        if (call && call.callEnded && !toldEnded) {
+          toldEnded = true;
+          await tg('sendMessage', { chat_id: chatId, text: '✅ Call ended. Preparing your summary, this takes a few seconds…' });
         }
         if (call && call.state === 'completed' && call.summary) {
           const cur = sessions.get(chatId);
@@ -583,9 +591,9 @@ function start({ port, aiEnabled }) {
           return;
         }
       } catch (_) { /* voice briefly down; try again */ }
-      setTimeout(tick, 30e3).unref();
+      setTimeout(tick, SCHEDULED_POLL_MS).unref();
     };
-    setTimeout(tick, Math.max(0, Date.parse(startsAt) - Date.now()) + 60e3).unref();
+    setTimeout(tick, Math.max(0, Date.parse(startsAt) - Date.now())).unref();
   }
 
   loop();

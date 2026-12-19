@@ -349,3 +349,8 @@ test('chat emergencies in mock mode are simulated, and another patient cannot us
   assert.deepEqual(r.data, { intakeId: 'i1', status: 'simulated', mode: 'mock' });
   assert.equal(f.calls.length, 0);
 });
+
+test('a hung-up call that Bolna is still summarising is pending with callEnded', () => {
+  const { interpretIntake } = require('../bolna');
+  assert.deepEqual(interpretIntake({ status: 'call-disconnected' }), { state: 'pending', callEnded: true });
+});

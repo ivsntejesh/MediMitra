@@ -87,6 +87,7 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
       if (record.visitPurpose) out.visitPurpose = record.visitPurpose;
       if (record.inPersonAppointment) out.inPersonAppointment = record.inPersonAppointment;
     }
+    if (record.status === 'pending' && record.callEndedAt) out.callEnded = true;
     if (record.booking) out.booking = record.booking; // Booked during the call through C.
     if (record.status === 'failed') out.error = record.error;
     return out;
@@ -101,6 +102,7 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
       try {
         const result = interpretIntake(await bolna.getExecution(record.executionId));
         if (record.status !== 'pending') return;
+        if (result.callEnded && !record.callEndedAt) { record.callEndedAt = now(); log.log('[voice] call ended, waiting for Bolna summary', record.intakeId); }
         if (result.state === 'complete') {
           try {
             const shared = await memoryFor(record.patientId);
@@ -109,7 +111,7 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
           Object.assign(record, {status:'complete', summary:result.summary, unknowns:result.unknowns,
             corrections:result.corrections, possibleEmergency:result.possibleEmergency,
             visitPurpose:result.visitPurpose, inPersonAppointment:result.inPersonAppointment});
-          log.log('[voice] intake complete', record.intakeId);
+          log.log('[voice] intake complete', record.intakeId, record.callEndedAt ? `(summary ${Math.round((now()-record.callEndedAt)/1000)}s after hang-up)` : '');
           if (result.possibleEmergency) briefEmergency(record.intakeId, emergencyBrief({ where: 'call',
             trigger: result.emergencyReason, summary: result.stoppedEarly ? '' : result.summary,
             concern: record.concern, details: record.details, unknowns: result.unknowns, language: record.language }))

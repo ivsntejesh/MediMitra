@@ -442,7 +442,8 @@ async function pollIntake(mode, waitingText) {
         return { failed: true, why: `Couldn't check the call (${r.data.error || r.status}).` };
       }
       const left = Math.ceil((deadline - Date.now()) / 1000);
-      if (mode === 'live') t.set(`${waitingText} (${Math.max(0, left)}s)`);
+      if (r.ok && r.data.callEnded) t.set('Call ended. Preparing your summary…');
+      else if (mode === 'live') t.set(`${waitingText} (${Math.max(0, left)}s)`);
     }
     return { failed: true, why: 'The call is taking longer than expected.' };
   } finally {

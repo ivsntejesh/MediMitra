@@ -100,7 +100,8 @@ const yes = (v) => v === true || (typeof v === 'string' && /^(yes|true|y)$/i.tes
 function interpretIntake(execution) {
   const status = execution?.status;
   if (FAILED_STATUSES.has(status)) return { state: 'failed', error: execution.termination_reason || status };
-  if (status !== 'completed') return { state: 'pending' };
+  // call-disconnected: the patient hung up and Bolna is still writing the extraction.
+  if (status !== 'completed') return status === 'call-disconnected' ? { state: 'pending', callEnded: true } : { state: 'pending' };
   if (execution.answered_by_voice_mail || execution.termination_reason === 'voicemail_reached') {
     return { state: 'failed', error: 'voicemail' };
   }

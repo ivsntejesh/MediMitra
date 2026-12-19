@@ -8,7 +8,9 @@
 // local timer rechecks the booking is still accepted, then POSTs Bolna /call with
 // the chat context in user_data.
 
+const { createHmac, randomBytes, timingSafeEqual } = require('node:crypto');
 const CAL = 'https://api.cal.com/v2';
+const signIntake = (key, id) => createHmac('sha256', key).update('intake:' + id).digest('hex').slice(0, 32);
 const BOLNA = 'https://api.bolna.ai';
 const zone = 'Asia/Kolkata';
 const e164 = x => typeof x === 'string' && /^\+[1-9]\d{7,14}$/.test(x);
@@ -28,12 +30,19 @@ function scheduledCalls({
   // onResult(rec, result) to persist the summary, bookingFor(intakeId) for a
   // visit booked during the call.
   bolna = null, interpret = null, onResult = async () => {}, bookingFor = () => null,
-  resultPollMs = 5000, resultGiveUpMs = Number(env.LIVE_INTAKE_TIMEOUT_MS) || 15 * 60000,
+  resultPollMs = 3000, resultGiveUpMs = Number(env.LIVE_INTAKE_TIMEOUT_MS) || 15 * 60000,
 } = {}) {
   const apiKey = env.CAL_API_KEY;
   const eventTypeId = Number(env.CAL_CALLBACK_EVENT_ID);
   const live = env.VOICE_MODE === 'live';
   const calls = new Map(); // Cal.com booking uid -> call record
+  // Cal.com metadata can be set by anyone holding the public link, so an
+  // intakeId there is trusted only with our signature. Without it the call
+  // still happens but is not linked to any patient's chat or memory.
+  const sigKey = env.VOICE_TOOLS_SECRET || randomBytes(32).toString('hex');
+  const sign = id => signIntake(sigKey, id);
+  const signed = (id, sig) => validId(id) && typeof sig === 'string' && sig.length === 32 &&
+    timingSafeEqual(Buffer.from(sign(id)), Buffer.from(sig));
   const enabled = Boolean(apiKey) && Number.isSafeInteger(eventTypeId) && eventTypeId > 0;
 
   async function cal(path, version, options = {}) {
@@ -116,6 +125,7 @@ function scheduledCalls({
       if (rec.state !== 'queued') return;
       try {
         const result = interpret(await bolna.getExecution(rec.executionId));
+        if (result.callEnded && !rec.callEndedAt) { rec.callEndedAt = now(); log('[voice] scheduled call ended, waiting for Bolna summary', rec.uid); }
         await finish(rec, result);
       } catch (e) { log('[voice] callback execution check failed', rec.uid, e.message); }
       if (rec.state !== 'queued') return;
@@ -137,7 +147,7 @@ function scheduledCalls({
     const allow = env.CALL_ONLY_TO ? env.CALL_ONLY_TO.split(',').map(s => s.trim()) : null;
     const rec = {
       uid: b.uid, startsAt: new Date(b.start).toISOString(), phone,
-      name: b.attendees?.[0]?.name, intakeId: validId(b.metadata?.intakeId) ? b.metadata.intakeId : null,
+      name: b.attendees?.[0]?.name, intakeId: signed(b.metadata?.intakeId, b.metadata?.intakeSig) ? b.metadata.intakeId : null,
       notes: b.description || b.bookingFieldsResponses?.notes || '', state: 'scheduled',
     };
     if (!phone) { rec.state = 'failed'; rec.error = 'no_phone_on_booking'; }
@@ -182,23 +192,24 @@ function scheduledCalls({
           ...(email || env.CALCOM_TEST_EMAIL ? { email: email || env.CALCOM_TEST_EMAIL } : {}),
         },
         location: { type: 'attendeePhone', phone },
-        metadata: { source: 'medimitra', ...(intakeId ? { intakeId } : {}) },
+        metadata: { source: 'medimitra', ...(intakeId ? { intakeId, intakeSig: sign(intakeId) } : {}) },
       }),
     });
     if (!b?.uid || b.status !== 'accepted') throw new Error('booking_not_confirmed');
-    return track({ ...b, attendees: b.attendees?.length ? b.attendees : [{ name, phoneNumber: phone }], metadata: { intakeId } });
+    return track({ ...b, attendees: b.attendees?.length ? b.attendees : [{ name, phoneNumber: phone }], metadata: intakeId ? { intakeId, intakeSig: sign(intakeId) } : {} });
   }
 
   function link(intakeId) {
     if (!env.CAL_BOOKING_URL) return null;
     const u = new URL(env.CAL_BOOKING_URL);
-    if (validId(intakeId)) u.searchParams.set('metadata[intakeId]', intakeId);
+    if (validId(intakeId)) { u.searchParams.set('metadata[intakeId]', intakeId); u.searchParams.set('metadata[intakeSig]', sign(intakeId)); }
     return u.toString();
   }
 
   const view = r => {
     const out = { uid: r.uid, startsAt: r.startsAt, state: r.state, mode: r.mode, intakeId: r.intakeId,
       phone: r.phone ? r.phone.slice(0, 3) + '****' + r.phone.slice(-3) : null, executionId: r.executionId, error: r.error };
+    if (r.state === 'queued' && r.callEndedAt) out.callEnded = true;
     if (r.state === 'completed') {
       Object.assign(out, { summary: r.summary, unknowns: r.unknowns, possibleEmergency: r.possibleEmergency });
       const booking = r.intakeId ? bookingFor(r.intakeId) : null; // Booked during the call via /tools/book.
@@ -242,4 +253,4 @@ function scheduledCalls({
   return { routes, start, poll, book, slots, link, dial, calls, enabled };
 }
 
-module.exports = { scheduledCalls, phoneOf };
+module.exports = { scheduledCalls, phoneOf, signIntake };

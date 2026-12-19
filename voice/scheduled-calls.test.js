@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { scheduledCalls, phoneOf } = require('./scheduled-calls');
+const { scheduledCalls, phoneOf, signIntake } = require('./scheduled-calls');
 const { emergencyContacts } = require('./emergency');
 
 const T0 = Date.parse('2030-01-01T10:00:00Z');
@@ -18,10 +18,10 @@ function fakeCal(bookings, bolnaCalls) {
 
 test('poll arms a timer at the slot and dials Bolna with chat context', async () => {
   const bookings = [{ uid: 'u1', status: 'accepted', start: '2030-01-01T10:30:00Z',
-    attendees: [{ name: 'Asha', phoneNumber: '+919900000001' }], metadata: { intakeId: 'in1' } }];
+    attendees: [{ name: 'Asha', phoneNumber: '+919900000001' }], metadata: { intakeId: 'in1', intakeSig: signIntake('s', 'in1') } }];
   const bolna = [], timers = [];
   const sc = scheduledCalls({
-    env: { CAL_API_KEY: 'k', CAL_CALLBACK_EVENT_ID: '7', VOICE_MODE: 'live', BOLNA_API_KEY: 'b', BOLNA_AGENT_ID: 'a' },
+    env: { CAL_API_KEY: 'k', CAL_CALLBACK_EVENT_ID: '7', VOICE_MODE: 'live', BOLNA_API_KEY: 'b', BOLNA_AGENT_ID: 'a', VOICE_TOOLS_SECRET: 's' },
     fetcher: fakeCal(bookings, bolna), now: () => T0, log: () => {},
     schedule: (fn, ms) => { timers.push({ fn, ms }); return null; },
     contextFor: async id => ({ summary: 'Right knee pain for ' + id }),
@@ -40,7 +40,7 @@ test('poll arms a timer at the slot and dials Bolna with chat context', async ()
 test('cancelled booking is not dialled', async () => {
   const bookings = [{ uid: 'u2', status: 'accepted', start: '2030-01-01T10:05:00Z', attendees: [{ phoneNumber: '+919900000002' }] }];
   const bolna = [], timers = [];
-  const sc = scheduledCalls({ env: { CAL_API_KEY: 'k', CAL_CALLBACK_EVENT_ID: '7', VOICE_MODE: 'live' },
+  const sc = scheduledCalls({ env: { CAL_API_KEY: 'k', CAL_CALLBACK_EVENT_ID: '7', VOICE_MODE: 'live', VOICE_TOOLS_SECRET: 's' },
     fetcher: fakeCal(bookings, bolna), now: () => T0, log: () => {}, schedule: (fn, ms) => { timers.push(fn); } });
   await sc.poll();
   bookings[0].status = 'cancelled';
@@ -67,12 +67,12 @@ test('emergency lists 108, 112 and an optional partner, never a booking', () => 
 test('after dialling, the Bolna execution result lands on the scheduled call', async () => {
   const { interpretIntake } = require('./bolna');
   const bookings = [{ uid: 'u4', status: 'accepted', start: '2030-01-01T10:00:00Z',
-    attendees: [{ phoneNumber: '+919900000004' }], metadata: { intakeId: 'in4' } }];
+    attendees: [{ phoneNumber: '+919900000004' }], metadata: { intakeId: 'in4', intakeSig: signIntake('s', 'in4') } }];
   const timers = [], saved = [];
   let execution = { status: 'in-progress' };
   const bolna = { placeCall: async () => 'ex4', getExecution: async () => execution };
   const sc = scheduledCalls({
-    env: { CAL_API_KEY: 'k', CAL_CALLBACK_EVENT_ID: '7', VOICE_MODE: 'live' },
+    env: { CAL_API_KEY: 'k', CAL_CALLBACK_EVENT_ID: '7', VOICE_MODE: 'live', VOICE_TOOLS_SECRET: 's' },
     fetcher: fakeCal(bookings, []), now: () => T0, log: () => {}, bolna, interpret: interpretIntake,
     schedule: fn => { timers.push(fn); }, onResult: async (rec, r) => saved.push(r.summary),
     bookingFor: id => (id === 'in4' ? { doctor: 'Dr A', startsAt: '2030-01-02T05:00:00Z' } : null),
@@ -105,4 +105,15 @@ test('mock mode completes with a simulated summary', async () => {
   await sc.poll(); await timers[0]();
   assert.equal(sc.calls.get('u5').state, 'completed');
   assert.match(sc.calls.get('u5').summary, /^Simulated call\. Knee pain/);
+});
+
+test('an unsigned intakeId in Cal.com metadata is not linked to a patient', async () => {
+  const bookings = [{ uid: 'u9', status: 'accepted', start: '2030-01-01T10:00:00Z',
+    attendees: [{ phoneNumber: '+919900000009' }], metadata: { intakeId: 'someone-else' } }];
+  const sc = scheduledCalls({
+    env: { CAL_API_KEY: 'k', CAL_CALLBACK_EVENT_ID: '7', VOICE_TOOLS_SECRET: 's' },
+    fetcher: fakeCal(bookings, []), now: () => T0, log: () => {}, schedule: () => null,
+  });
+  await sc.poll();
+  assert.equal(sc.calls.get('u9').intakeId, null);
 });
