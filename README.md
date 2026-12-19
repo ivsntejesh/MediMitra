@@ -6,8 +6,15 @@ A patient describes their problem in a Telegram chat or on a web page, in their 
 
 MediMitra collects and organises what the patient says. It never diagnoses or gives treatment advice. All data in this repository and the demo is synthetic.
 
+## Demo video
+
+[![MediMitra demo video: patient intake on Telegram through to the doctor's follow-up](docs/demo-thumbnail.jpg)](docs/medimitra-demo.mp4)
+
+Watch the [4-minute walkthrough](docs/medimitra-demo.mp4) (silent, 1080p). It follows a fictional patient from the Telegram chat, through the Bolna call, booking and the doctor's briefing, to the post-visit follow-up. Each step is labelled as working in the build or designed.
+
 ## Contents
 
+- [Demo video](#demo-video)
 - [Patient journey](#patient-journey)
 - [Doctor journey](#doctor-journey)
 - [Architecture](#architecture)
