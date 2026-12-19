@@ -2,6 +2,7 @@ import http from 'node:http'
 import { timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { openStore, MemoryError } from './store.js'
+import { createDoctorDiscovery, discoveryTool } from '../clinic/doctor-discovery.js'
 import { matchingTools } from '../clinic/doctor-matching.js'
 import { createMatchedBookings } from '../clinic/matched-bookings.js'
 
@@ -18,6 +19,7 @@ const contextSchema = {type:'object',properties:{patientId:string,encounterId:st
 const updateSchema = {type:'object',properties:{patientId:string,encounterId:string,text:string,requestKey:string,supersedes:string},required:['patientId','text','requestKey'],additionalProperties:false}
 const tools = [
   ...matchingTools,
+  discoveryTool,
   {name:'book_matched_doctor',description:'Reserve a shortlisted mock doctor slot only after explicit patient confirmation.',
     inputSchema:{type:'object',properties:{patientId:string,intakeId:string,doctorId:string,slotId:string,
       shortlistToken:string,requestKey:string,confirmed:{type:'boolean'}},
@@ -37,7 +39,7 @@ function validate(args,schema) {
       (p.type==='boolean' && typeof v!=='boolean') || (p.enum && !p.enum.includes(v))) throw new MemoryError(400,'invalid_input')
   }
 }
-export function createMemoryServer({path,credentials,telegramSecret,telegramBindings={},telegramBotToken,telegramFetch=fetch}) {
+export function createMemoryServer({path,credentials,telegramSecret,telegramBindings={},telegramBotToken,telegramFetch=fetch,discovery=createDoctorDiscovery()}) {
   if (!Array.isArray(credentials) || !credentials.length || credentials.some(c=>!c.token || !c.id ||
     !['voice','telegram','intake','doctor'].includes(c.role) || !Array.isArray(c.patients)) ||
     new Set(credentials.map(c=>c.token)).size!==credentials.length ||
@@ -49,6 +51,13 @@ export function createMemoryServer({path,credentials,telegramSecret,telegramBind
     const tool=tools.find(t=>t.name===name)
     if (!tool) throw new MemoryError(404,'unknown_tool')
     validate(args,tool.inputSchema)
+    if(name==='discover_doctors') {
+      if(!['voice','intake'].includes(actor.role)) throw new MemoryError(403,'tool_forbidden')
+      try { return await discovery.search(args) } catch(e) {
+        if(e.status && e.code) throw new MemoryError(e.status,e.code)
+        throw e
+      }
+    }
     if(name==='book_matched_doctor') {
       try { return bookings.book(actor,args) }
       catch(e) { if(e.status && e.code) throw new MemoryError(e.status,e.code); throw e }
@@ -153,7 +162,7 @@ export function createMemoryServer({path,credentials,telegramSecret,telegramBind
         return reply(200,await invoke(actor,'get_patient_context',await body()))
       }
       if(req.method==='POST' && url.pathname.startsWith('/v1/')) {
-        const route={'/v1/context':'get_patient_context','/v1/updates':'append_patient_update','/v1/doctor-notes':'save_doctor_notes','/v1/doctor-match':'match_doctors','/v1/doctor-availability':'check_doctor_availability','/v1/matched-bookings':'book_matched_doctor'}[url.pathname]
+        const route={'/v1/context':'get_patient_context','/v1/updates':'append_patient_update','/v1/doctor-notes':'save_doctor_notes','/v1/doctor-discovery':'discover_doctors','/v1/doctor-match':'match_doctors','/v1/doctor-availability':'check_doctor_availability','/v1/matched-bookings':'book_matched_doctor'}[url.pathname]
         if(route) return reply(200,await invoke(actor,route,await body()))
       }
       return reply(404,{error:'not_found'})

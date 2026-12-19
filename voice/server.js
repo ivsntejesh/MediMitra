@@ -38,6 +38,7 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
   const intakes = new Map();
   const briefings = new Map();
   require('./matching-tools.js')(app);
+  require('./discovery-tool.js')(app,{env,fetcher});
   require('./book-matched.js')(app,id=>intakes.get(id)?.patientId);
   require('./booking-tools.js')(app, {env, fetcher, intakes});
 
