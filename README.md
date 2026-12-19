@@ -154,7 +154,7 @@ On Windows PowerShell, set `$env:VOICE_MODE="live"` first, or put `VOICE_MODE` i
 - Doctor: http://127.0.0.1:3002/doctor (demo doctor credential `demo-doctor-token`)
 - Memory MCP: http://127.0.0.1:3003/mcp
 
-A rehearsal run: send a knee concern, answer the questions, pick a language, choose **Call me now**, correct the summary, book a slot, then open the doctor page. Use **Brief now** or `node doctor-call.js --brief BOOKING_ID` for the briefing, and `node doctor-call.js BOOKING_ID` for the visit-notes call. `node doctor-call.js --status BOOKING_ID` checks the outcome without dialling. Repeat with **Continue in chat** and check no call is placed.
+A rehearsal run: send a knee concern, answer the questions, pick a language, choose **Call me now**, correct the summary, book a slot, then open the doctor page. Use `node doctor-call.js --brief BOOKING_ID` for the briefing, and `node doctor-call.js BOOKING_ID` for the visit-notes call. `node doctor-call.js --status BOOKING_ID` checks the outcome without dialling. Repeat with **Continue in chat** and check no call is placed.
 
 To run `web/` on its own before the other services exist, use `cd web && npm start`. `FIXTURES=all` (the default) fakes voice and clinic, and a yellow banner shows whenever anything is simulated.
 
