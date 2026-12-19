@@ -36,15 +36,17 @@ async function wait(url){
 try {
   await new Promise(r=>memory.server.listen(0,'127.0.0.1',r))
   const mem='http://127.0.0.1:'+memory.server.address().port
-  const voicePort=await freePort(),clinicPort=await freePort()
-  const voice='http://127.0.0.1:'+voicePort,clinic='http://127.0.0.1:'+clinicPort
+  const voicePort=await freePort(),clinicPort=await freePort(),webPort=await freePort()
+  const voice='http://127.0.0.1:'+voicePort,clinic='http://127.0.0.1:'+clinicPort,web='http://127.0.0.1:'+webPort
   const env={...process.env,MEMORY_URL:mem,MEMORY_PATIENT_ID:'demo-patient',VOICE_URL:voice,CLINIC_URL:clinic,
+    WEB_SKIP_DOTENV:'1',TELEGRAM_BOT_TOKEN:'',SARVAM_API_KEY:'',FIXTURES:'none',VOICE_MODE:'mock',CAL_API_KEY:'',CAL_CALLBACK_EVENT_ID:'',
     VOICE_CALLBACK_SECRET:'test-callback',VOICE_TOOLS_SECRET:'test-tools',ALLOW_DEMO_PATIENT_FALLBACK:'1',CALENDAR_MODE:'seed'}
   for(const [folder,extra] of [['voice',{PORT:String(voicePort),MEMORY_TOKEN:'demo-voice-token'}],
-    ['clinic',{CLINIC_PORT:String(clinicPort),MEMORY_TOKEN:'demo-intake-token'}]]) {
+    ['clinic',{CLINIC_PORT:String(clinicPort),MEMORY_TOKEN:'demo-intake-token'}],
+    ['web',{PORT:String(webPort)}]]) {
     children.push(spawn(process.execPath,['server.js'],{cwd:join(root,folder),env:{...env,...extra},stdio:'ignore'}))
   }
-  await Promise.all([wait(voice),wait(clinic)])
+  await Promise.all([wait(voice),wait(clinic),wait(web)])
   const matched=await request(voice,'/tools/match-doctors',{
     concern:'Knee pain',language:'en',maxFeeInr:'950',mode:'video',city:''},'test-tools')
   assert.equal(matched.doctors.length,3)
@@ -75,15 +77,15 @@ try {
   assert.deepEqual(history.entries.map(e=>e.text),['Synthetic doctor note','Telegram report','Voice concern','Call report','Doctor follow-up'])
   const voiceHistory=await request(mem,'/v1/context',{patientId:'demo-patient'},'demo-voice-token')
   assert.equal(voiceHistory.entries.at(-1).kind,'doctor_note')
-  await request(voice,'/intakes',{intakeId:'call-web',patientId:'web-0123456789',concern:'Separate report',language:'en',consent:true})
+  await request(web,'/voice/intakes',{intakeId:'call-web',patientId:'web-0123456789',concern:'Separate report',language:'en',consent:true})
   const separate=await request(mem,'/v1/context',{patientId:'web-0123456789'},'demo-voice-token')
   assert.equal(separate.entries[0].text,'Separate report')
   const original=await request(mem,'/v1/context',{patientId:'demo-patient'},'demo-voice-token')
   assert.ok(!original.entries.some(e=>e.text==='Separate report'))
   const webSelection={...selection,intakeId:'call-web',slotId:chosen.slots[1].slotId}
-  const webBooking=await request(voice,'/tools/book-doctor',webSelection,'test-tools')
+  const webBooking=await request(web,'/voice/tools/book-doctor',webSelection,'test-tools')
   assert.equal(webBooking.patientId,'web-0123456789')
-  const webDashboard=await request(clinic,'/matched-bookings/list',{patientId:'web-0123456789'},'demo-doctor-token')
+  const webDashboard=await request(web,'/clinic/matched-bookings/list',{patientId:'web-0123456789'},'demo-doctor-token')
   assert.equal(webDashboard.bookings[0].bookingId,webBooking.bookingId)
   console.log('Cross-channel integration passed')
 } finally {

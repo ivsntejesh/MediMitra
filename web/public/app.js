@@ -333,6 +333,11 @@ async function scheduleLater() {
   state.details = await draftDetails();
   const intake = await api('POST', '/voice/intakes', { intakeId: state.intakeId, concern: state.concern, details: state.details, language: state.language, consent: false, channel: 'web', patientId: state.patientId, transcript: transcript() });
 
+  if (!intake.ok) {
+    error('Your chat could not be saved. Please continue in chat and try again.');
+    return { redirect: 'chat' };
+  }
+
   for (;;) {
     setStatus('Scheduling your call…');
     const b = await api('POST', '/voice/scheduled-calls', { intakeId: state.intakeId, start, phone });

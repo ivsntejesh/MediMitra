@@ -10,7 +10,7 @@ const path = require('path');
 const http = require('http');
 const express = require('express');
 
-loadDotEnv(path.join(__dirname, '.env'));
+if (process.env.WEB_SKIP_DOTENV !== '1') loadDotEnv(path.join(__dirname, '.env'));
 
 const PORT = Number(process.env.PORT || 3000);
 const FIXTURES = (process.env.FIXTURES || 'all').toLowerCase();

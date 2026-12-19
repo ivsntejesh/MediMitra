@@ -212,7 +212,8 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
     env,
     contextFor: async intakeId => {
       const record = intakeId ? intakes.get(intakeId) : null;
-      const shared = await memoryFor(record?.patientId).catch(() => null);
+      if (!record) return {};
+      const shared = await memoryFor(record.patientId).catch(() => null);
       const ctx = shared ? await shared.context().catch(() => null) : null;
       const history = (ctx?.entries || []).map(e => e.source + ': ' + e.text).join('\n');
       return { summary: record?.summary, concern: record?.concern, language: record?.language, history };

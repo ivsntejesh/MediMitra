@@ -270,6 +270,10 @@ function start({ port, aiEnabled }) {
 
       this.details = await this.draftDetails();
       const intake = await this.api('POST', '/voice/intakes', this.intakeBody(false));
+      if (!intake.ok) {
+        await this.send('Your chat could not be saved. Please continue in chat and try again.');
+        return { redirect: 'chat' };
+      }
       for (;;) {
         const b = await this.api('POST', '/voice/scheduled-calls', { intakeId: this.intakeId, start, phone });
         if (b.ok) {
