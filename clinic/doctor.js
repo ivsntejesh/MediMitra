@@ -104,6 +104,32 @@ function renderDetail(v){
     }catch{feedback.textContent='Could not save or refresh. Check access and retry.'}
     finally{save.disabled=false}
   }
+  if(v.kind==='matched'){
+    panel.append(el('div','divider'),el('div','section-title','Schedule patient follow-up'))
+    const followup=el('form'),instructions=el('textarea'),due=el('input'),language=el('select')
+    instructions.required=true;instructions.maxLength=4000
+    instructions.placeholder='Confirmed medications, next steps and check-in questions'
+    instructions.setAttribute('aria-label','Follow-up instructions')
+    due.type='datetime-local';due.required=true;due.setAttribute('aria-label','Follow-up time in your local timezone')
+    language.setAttribute('aria-label','Patient language')
+    for(const [code,name] of [['en','English'],['ta','Tamil'],['te','Telugu'],['hi','Hindi'],['kn','Kannada']]){
+      const option=el('option','',name);option.value=code;language.append(option)
+    }
+    const confirm=el('input');confirm.type='checkbox';confirm.required=true
+    const label=el('label','',' I confirm these instructions and follow-up time');label.prepend(confirm)
+    const submit=el('button','primary','Save and schedule');submit.type='submit'
+    const status=el('p','feedback');status.setAttribute('role','status')
+    followup.append(instructions,due,language,label,submit,status);panel.append(followup)
+    followup.onsubmit=async event=>{
+      event.preventDefault();submit.disabled=true
+      try {
+        const job=await post(path+'/followup',{instructions:instructions.value,
+          dueAt:new Date(due.value).toISOString(),language:language.value,confirmed:confirm.checked})
+        status.textContent='Follow-up '+job.status+' for '+new Date(job.dueAt).toLocaleString()
+      } catch {status.textContent='Could not schedule. Check the time and existing follow-up.'}
+      finally {submit.disabled=false}
+    }
+  }
   if(v.kind==='legacy' && ['scheduled','failed'].includes(v.state)){
     panel.append(el('div','divider'))
     const brief=el('button','secondary','Send voice briefing');brief.type='button';panel.append(brief)

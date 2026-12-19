@@ -66,7 +66,7 @@ export function clinic({now=Date.now, slots=calendar(now()), schedule=setTimeout
         return reply(200,{slots:available.filter(s=>!reserved.has(s.slotId) && Date.parse(s.startsAt)>now())
           .map(({slotId,doctor,startsAt})=>({slotId,doctor,language:lang,startsAt}))})
       }
-      if(route==='POST /matched-bookings' || route==='POST /matched-bookings/list' || /^POST \/matched-bookings\/[\w-]+\/(context|notes)$/.test(route))
+      if(route==='POST /matched-bookings' || route==='POST /matched-bookings/list' || /^POST \/matched-bookings\/[\w-]+\/(context|notes|followup)$/.test(route))
         return await matchedProxy(req,res,{url:process.env.MEMORY_URL,patientId:process.env.MEMORY_PATIENT_ID})
       if(route==='POST /workspace/demo-visit') {
         if(process.env.MEMORY_TOKEN!=='demo-intake-token' || !process.env.MEMORY_URL)

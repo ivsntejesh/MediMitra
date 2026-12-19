@@ -11,7 +11,7 @@ export function matchedProxy(req,res,{url,patientId}) {
     if(!auth?.startsWith('Bearer ')) return reply(401,{error:'unauthorized'})
     const pathname=req.url.split('?')[0]
     const list=pathname==='/matched-bookings/list'
-    const record=pathname.match(/^\/matched-bookings\/([\w-]+)\/(context|notes)$/)
+    const record=pathname.match(/^\/matched-bookings\/([\w-]+)\/(context|notes|followup)$/)
     let raw=''
     for await(const chunk of req){raw+=chunk;if(raw.length>16000)return reply(400,{error:'invalid_body'})}
     let input

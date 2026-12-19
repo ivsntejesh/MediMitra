@@ -156,11 +156,20 @@ export function createMemoryServer({path,credentials,telegramSecret,telegramBind
       }
       if(req.method==='POST' && url.pathname==='/v1/followups/due') return reply(200,{jobs:followups.due(actor)})
       if(req.method==='POST' && url.pathname==='/v1/followups/status') return reply(200,followups.transition(actor,await body()))
-      const matchedRecord=url.pathname.match(/^\/v1\/matched-bookings\/([\w-]+)\/(context|notes)$/)
+      const matchedRecord=url.pathname.match(/^\/v1\/matched-bookings\/([\w-]+)\/(context|notes|followup)$/)
       if(req.method==='POST' && matchedRecord) {
         try {
           const booking=bookings.findForDoctor(actor,matchedRecord[1])
           if(matchedRecord[2]==='context') return reply(200,store.context(actor,{patientId:booking.patientId}))
+          if(matchedRecord[2]==='followup') {
+            const input=await body()
+            if(!input || input.confirmed!==true) throw new MemoryError(400,'confirmation_required')
+            const job=followups.create(actor,{patientId:booking.patientId,encounterId:booking.intakeId,
+              instructions:input.instructions,dueAt:input.dueAt,language:input.language})
+            store.append(actor,{patientId:job.patientId,encounterId:job.encounterId,
+              kind:'doctor_note',text:job.instructions,requestKey:'followup-'+job.id})
+            return reply(200,job)
+          }
           const input=await body()
           if(!input || Object.keys(input).some(k=>!['text','requestKey'].includes(k))) throw new MemoryError(400,'invalid_input')
           return reply(200,store.append(actor,{patientId:booking.patientId,encounterId:booking.intakeId,
