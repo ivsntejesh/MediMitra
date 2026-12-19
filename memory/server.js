@@ -2,7 +2,8 @@ import http from 'node:http'
 import { timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { openStore, MemoryError } from './store.js'
-import { createDoctorMatcher, matchingTools } from '../clinic/doctor-matching.js'
+import { matchingTools } from '../clinic/doctor-matching.js'
+import { createMatchedBookings } from '../clinic/matched-bookings.js'
 
 export const demoCredentials = [
   {token:'demo-voice-token',id:'voice-demo',role:'voice',patients:['demo-patient']},
@@ -17,6 +18,10 @@ const contextSchema = {type:'object',properties:{patientId:string,encounterId:st
 const updateSchema = {type:'object',properties:{patientId:string,encounterId:string,text:string,requestKey:string,supersedes:string},required:['patientId','text','requestKey'],additionalProperties:false}
 const tools = [
   ...matchingTools,
+  {name:'book_matched_doctor',description:'Reserve a shortlisted mock doctor slot only after explicit patient confirmation.',
+    inputSchema:{type:'object',properties:{patientId:string,intakeId:string,doctorId:string,slotId:string,
+      shortlistToken:string,requestKey:string,confirmed:{type:'boolean'}},
+      required:['patientId','intakeId','doctorId','slotId','shortlistToken','requestKey','confirmed'],additionalProperties:false}},
   {name:'get_patient_context',description:'Read recent active patient reports and doctor notes for an authorized patient.',inputSchema:contextSchema},
   {name:'get_encounter',description:'Read active entries for one authorized encounter.',inputSchema:{...contextSchema,required:['patientId','encounterId']}},
   {name:'append_patient_update',description:'Append a patient-reported update. Reuse requestKey on retries.',inputSchema:updateSchema},
@@ -29,19 +34,25 @@ function validate(args,schema) {
   for (const [k,v] of Object.entries(args)) {
     const p=schema.properties[k]
     if ((p.type==='string' && typeof v!=='string') || (p.type==='integer' && !Number.isInteger(v)) ||
-      (p.enum && !p.enum.includes(v))) throw new MemoryError(400,'invalid_input')
+      (p.type==='boolean' && typeof v!=='boolean') || (p.enum && !p.enum.includes(v))) throw new MemoryError(400,'invalid_input')
   }
 }
-export function createMemoryServer({path,credentials,telegramSecret,telegramBindings={},telegramBotToken,telegramFetch=fetch,matcher=createDoctorMatcher()}) {
+export function createMemoryServer({path,credentials,telegramSecret,telegramBindings={},telegramBotToken,telegramFetch=fetch}) {
   if (!Array.isArray(credentials) || !credentials.length || credentials.some(c=>!c.token || !c.id ||
     !['voice','telegram','intake','doctor'].includes(c.role) || !Array.isArray(c.patients)) ||
     new Set(credentials.map(c=>c.token)).size!==credentials.length ||
     new Set(credentials.map(c=>c.id)).size!==credentials.length) throw Error('Invalid memory credentials')
   const store=openStore(path)
+  const bookings=createMatchedBookings(path)
+  const matcher=bookings.matcher
   async function invoke(actor,name,args) {
     const tool=tools.find(t=>t.name===name)
     if (!tool) throw new MemoryError(404,'unknown_tool')
     validate(args,tool.inputSchema)
+    if(name==='book_matched_doctor') {
+      try { return bookings.book(actor,args) }
+      catch(e) { if(e.status && e.code) throw new MemoryError(e.status,e.code); throw e }
+    }
     if (name==='match_doctors' || name==='check_doctor_availability') {
       if(!['voice','intake'].includes(actor.role)) throw new MemoryError(403,'tool_forbidden')
       try {
@@ -121,18 +132,23 @@ export function createMemoryServer({path,credentials,telegramSecret,telegramBind
           return reply(200,{jsonrpc:'2.0',id:rpc.id,result})
         } catch { return reply(200,{jsonrpc:'2.0',id:rpc.id,error:{code:-32603,message:'Internal error'}}) }
       }
+      if(req.method==='POST' && url.pathname==='/v1/matched-bookings/list') {
+        const input=await body()
+        try { return reply(200,{bookings:bookings.list(actor,input?.patientId)}) }
+        catch(e) { if(e.status && e.code) throw new MemoryError(e.status,e.code); throw e }
+      }
       if(req.method==='POST' && url.pathname==='/v1/doctor-context') {
         if(actor.role!=='doctor') return reply(403,{error:'doctor_required'})
         return reply(200,await invoke(actor,'get_patient_context',await body()))
       }
       if(req.method==='POST' && url.pathname.startsWith('/v1/')) {
-        const route={'/v1/context':'get_patient_context','/v1/updates':'append_patient_update','/v1/doctor-notes':'save_doctor_notes','/v1/doctor-match':'match_doctors','/v1/doctor-availability':'check_doctor_availability'}[url.pathname]
+        const route={'/v1/context':'get_patient_context','/v1/updates':'append_patient_update','/v1/doctor-notes':'save_doctor_notes','/v1/doctor-match':'match_doctors','/v1/doctor-availability':'check_doctor_availability','/v1/matched-bookings':'book_matched_doctor'}[url.pathname]
         if(route) return reply(200,await invoke(actor,route,await body()))
       }
       return reply(404,{error:'not_found'})
     } catch(e) { return reply(e instanceof MemoryError?e.status:503,{error:e instanceof MemoryError?e.code:'unavailable'}) }
   })
-  return {server,close:()=>store.close()}
+  return {server,close:()=>{bookings.close();store.close()}}
 }
 
 if(process.argv[1] && import.meta.url===new URL('file://'+process.argv[1]).href) {

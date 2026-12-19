@@ -6,6 +6,7 @@ const sameSecret = (a,b)=>typeof a==='string' && typeof b==='string' && timingSa
 const app = express();
 app.use(express.json({ limit: '16kb' }));
 require('./matching-tools.js')(app);
+require('./book-matched.js')(app);
 const memory = process.env.MEMORY_URL ? import('../memory/client.js').then(({memoryClient})=>memoryClient()) : Promise.resolve(null);
 const intakes = new Map();
 const briefings = new Map();

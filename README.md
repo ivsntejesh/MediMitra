@@ -3,7 +3,7 @@
 ## Doctor matching
 
 B can configure Bolna custom functions using [the matching handoff](voice/DOCTOR_MATCHING.md).
-The voice HTTP bridge calls the shared matching service and checks only shortlisted mock calendars.
+The voice HTTP bridge calls the shared matching service and checks only shortlisted mock calendars. The handoff also covers confirmed mock booking through C.
 
 ## Shared memory
 

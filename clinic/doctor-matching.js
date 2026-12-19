@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 
-const doctors=[
+export const doctors=[
   {id:'dr-ortho-1',name:'Dr Asha Rao',specialty:'Orthopedics',area:'musculoskeletal',feeInr:700,languages:['en','kn','hi'],city:'Bengaluru',modes:['video','in_person']},
   {id:'dr-ortho-2',name:'Dr Ravi Shah',specialty:'Orthopedics',area:'musculoskeletal',feeInr:900,languages:['en','hi'],city:'Bengaluru',modes:['video','in_person']},
   {id:'dr-physio-1',name:'Dr Meera Iyer',specialty:'Physical Medicine and Rehabilitation',area:'musculoskeletal',feeInr:650,languages:['en','kn'],city:'Bengaluru',modes:['video']},
@@ -77,5 +77,5 @@ export function createDoctorMatcher({now=Date.now,secret=randomBytes(32),calenda
     return {status:'availability',doctors:ids.map(id=>({doctorId:id,name:doctors.find(d=>d.id===id).name,
       slots:(results[id]??[]).filter(s=>Date.parse(s.startsAt)>now())}))}
   }
-  return {match,availability}
+  return {match,availability,shortlist:decode}
 }

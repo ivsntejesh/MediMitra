@@ -38,7 +38,7 @@ try {
   const mem='http://127.0.0.1:'+memory.server.address().port
   const voicePort=await freePort(),clinicPort=await freePort()
   const voice='http://127.0.0.1:'+voicePort,clinic='http://127.0.0.1:'+clinicPort
-  const env={...process.env,MEMORY_URL:mem,MEMORY_PATIENT_ID:'demo-patient',VOICE_URL:voice,
+  const env={...process.env,MEMORY_URL:mem,MEMORY_PATIENT_ID:'demo-patient',VOICE_URL:voice,CLINIC_URL:clinic,
     VOICE_CALLBACK_SECRET:'test-callback',VOICE_TOOLS_SECRET:'test-tools',CALENDAR_MODE:'seed'}
   for(const [folder,extra] of [['voice',{PORT:String(voicePort),MEMORY_TOKEN:'demo-voice-token'}],
     ['clinic',{CLINIC_PORT:String(clinicPort),MEMORY_TOKEN:'demo-intake-token'}]]) {
@@ -50,6 +50,15 @@ try {
   assert.equal(matched.doctors.length,3)
   const availability=await request(voice,'/tools/check-availability',{shortlistToken:matched.shortlistToken},'test-tools')
   assert.deepEqual(availability.doctors.map(d=>d.doctorId),matched.doctors.map(d=>d.id))
+  const chosen=availability.doctors[0]
+  const selection={intakeId:'call-123',doctorId:chosen.doctorId,slotId:chosen.slots[0].slotId,
+    shortlistToken:matched.shortlistToken,confirmed:true}
+  const reservation=await request(voice,'/tools/book-doctor',selection,'test-tools')
+  const replay=await request(voice,'/tools/book-doctor',selection,'test-tools')
+  assert.equal(reservation.bookingId,replay.bookingId)
+  const dashboard=await request(clinic,'/matched-bookings/list',{},'demo-doctor-token')
+  assert.equal(dashboard.bookings[0].bookingId,reservation.bookingId)
+
   await request(mem,'/v1/updates',{patientId:'demo-patient',text:'Telegram report',requestKey:'tg-1'},'demo-telegram-token')
   await request(voice,'/intakes',{intakeId:'visit-1',concern:'Voice concern',language:'en',consent:true})
   await request(voice,'/callbacks/completed',{intakeId:'visit-1',callId:'call-1',summary:'Call report'},'test-callback')

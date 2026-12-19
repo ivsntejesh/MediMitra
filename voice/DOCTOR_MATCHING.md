@@ -1,6 +1,6 @@
 # B handoff — Bolna doctor matching
 
-Bolna calls two ordinary HTTP custom functions on B's voice service. The
+Bolna calls three ordinary HTTP custom functions on B's voice service. The
 voice bridge calls the shared service's matching endpoints, which also expose
 MCP tools. Bolna does not connect directly to MCP.
 
@@ -43,10 +43,11 @@ settings. Verify the payload and secret header in a test call.
    On `urgent_review`, pause routine booking and direct the caller to
    immediate local emergency help. Never claim the tool has ruled out an
    emergency. Escalate uncertainty to a human clinician.
-5. Booking is a separate step. This mock does not reserve slots. B can
-   connect confirmed selections to C's booking service once doctor IDs and
-   calendar adapters are mapped. Recheck availability and obtain explicit
-   confirmation before booking.
+5. After the caller explicitly confirms a doctor and time, call
+   `@book_matched_doctor`. The voice bridge sends the selection to C's
+   `/matched-bookings` route. Only say the appointment is confirmed after
+   receiving `status: confirmed`. On `slot_unavailable`, refresh availability
+   and ask the caller to choose again. On a timeout, retry the same selection.
 
 ## Local examples
 
@@ -66,8 +67,8 @@ curl http://127.0.0.1:3001/tools/check-availability \\
   -d '{"shortlistToken":"REPLACE_WITH_RETURNED_TOKEN"}'
 ```
 
-The MCP tools are `match_doctors` and `check_doctor_availability` at
-`/mcp`, with the voice credential. The direct HTTP routes on the shared
+The MCP tools are `match_doctors`, `check_doctor_availability` and
+`book_matched_doctor` at `/mcp`, with the voice credential. The direct HTTP routes on the shared
 service are `POST /v1/doctor-match` and
 `POST /v1/doctor-availability`. The direct match schema accepts
 `concern`, `language`, optional integer `maxFeeInr`, optional `mode`
@@ -85,5 +86,46 @@ is incomplete and cannot safely triage patients. Use clinician-reviewed
 routing and escalation before real use. Tokens expire after ten minutes and
 are bound to the service credential and running matcher instance.
 
-Tests run with `npm test --prefix clinic` and
+Tests run with `npm test --prefix clinic`, `npm test --prefix memory` and
 `node memory/integration-check.js`. No live Bolna calls were placed.
+
+## B–C booking contract
+
+B calls `POST /tools/book-doctor` with the voice tools bearer secret. Example:
+
+```json
+{
+  "intakeId": "verified-call-id",
+  "doctorId": "dr-ortho-1",
+  "slotId": "dr-ortho-1-s1",
+  "shortlistToken": "<exact token from match>",
+  "confirmed": true
+}
+```
+
+B's bridge adds the configured demo patient ID and a stable request key,
+then calls C's `POST /matched-bookings`. C forwards to its clinic-owned
+reservation store in the shared service. The response includes `bookingId`,
+`doctorId`, `doctorName`, `slotId`, `startsAt`, `timezone`,
+`status: confirmed` and `mode: mock`. Store the booking ID when confirmed.
+A duplicate request returns the same booking ID. Changed data with the same
+key returns 409 `idempotency_conflict`. A taken slot returns 409
+`slot_unavailable`. An expired shortlist returns 400; rematch and recheck.
+A patient can have one booking per intake in this prototype.
+
+The MCP equivalent `book_matched_doctor` and shared HTTP route
+`POST /v1/matched-bookings` require `patientId` and `requestKey` as well.
+Use a stable request key for retries. The clinic dashboard at `/doctor`
+can load matched appointments with a doctor credential through
+`POST /matched-bookings/list`. The demo uses the configured
+`MEMORY_PATIENT_ID` for this view.
+
+The example Bolna configuration uses the system call SID as the demo intake
+ID. Before live use, bind it to a verified patient and durable intake on the
+server, and verify the actual Bolna substitution in a test call. The current
+confirmation flag is supplied by the agent and is suitable for the mock only.
+Live booking needs a trusted confirmation workflow, authenticated identity,
+provider-backed calendar mapping and reconciliation of ambiguous writes.
+The mock SQLite calendar is separate from the existing Google/Cal.com
+adapters. Its slots are seeded once and expire with time. Reset the demo
+database only after stopping the services.
