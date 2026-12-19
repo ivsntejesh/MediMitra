@@ -15,10 +15,10 @@ test('bounded provider request, filters and caches unverified results',async()=>
     assert.match(url,/maxTotalChargeUsd=0.10/)
     assert.deepEqual(JSON.parse(opts.body),{cities:['Bangalore'],specialities:['Orthopedist'],maxItems:20,includePhone:false,includeDetails:false})
     return {ok:true,json:async()=>[
-      {name:'Dr Example',speciality:'Orthopedist',consultationFee:'₹ 800',url:'https://www.practo.com/doctor/example'},
-      {name:'Too expensive',consultationFee:1200,url:'https://www.practo.com/doctor/expensive'},
-      {name:'Unknown fee',url:'https://www.practo.com/doctor/unknown'},
-      {name:'Unsafe',consultationFee:500,url:'https://evil.example/doctor'}
+      {name:'Dr Example',speciality:'Orthopedist',clinicCity:'Bangalore',consultationFee:'₹ 800',url:'https://www.practo.com/doctor/example'},
+      {name:'Too expensive',speciality:'Orthopedist',clinicCity:'Bangalore',consultationFee:1200,url:'https://www.practo.com/doctor/expensive'},
+      {name:'Unknown fee',speciality:'Orthopedist',clinicCity:'Bangalore',url:'https://www.practo.com/doctor/unknown'},
+      {name:'Unsafe',speciality:'Orthopedist',clinicCity:'Bangalore',consultationFee:500,url:'https://evil.example/doctor'}
     ]}
   }})
   const result=await d.search(input)

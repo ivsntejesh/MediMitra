@@ -1,5 +1,7 @@
 # MediMitra
 
+See [Doctor discovery prototype and architecture](DOCTOR_DISCOVERY.md) for the optional Apify integration, setup and team handoff.
+
 ## Doctor matching
 
 B can configure Bolna custom functions using [the matching handoff](voice/DOCTOR_MATCHING.md).

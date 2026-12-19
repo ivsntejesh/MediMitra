@@ -43,12 +43,18 @@ export function createDoctorDiscovery({token=process.env.APIFY_TOKEN,enabled=pro
       const seen=new Set(), doctors=[]
       for(const row of rows.slice(0,20)) {
         if(!row || typeof row!=='object') continue
+        if(row.recordType && row.recordType!=='doctor') continue
+        const reportedCity=text(row.clinicCity||row.city)
+        const normalize=v=>v.toLowerCase().replace(/\s+/g,' ').trim()
+        if(!reportedCity || normalize(reportedCity)!==normalize(input.city)) continue
+        const reportedSpecialty=text(row.specialization||row.speciality||row.specialty)
+        if(!reportedSpecialty || normalize(reportedSpecialty)!==normalize(input.specialty)) continue
         const url=sourceUrl(row.profileUrl||row.url)
         const name=text(row.name)
         const feeInr=fee(row.consultationFee)
         if(!url || !name || seen.has(url) || (input.maxFeeInr!==undefined && (feeInr===null || feeInr>input.maxFeeInr))) continue
         seen.add(url)
-        doctors.push({name,specialty:text(row.specialization||row.speciality||row.specialty),requestedCity:input.city,city:text(row.clinicCity||row.city),
+        doctors.push({name,specialty:reportedSpecialty,requestedCity:input.city,city:reportedCity,
           clinic:text(row.clinicName),feeInr,sourceUrl:url,source:'Practo via Apify',
           verification:'unverified',availability:'not_checked',bookable:false})
       }
