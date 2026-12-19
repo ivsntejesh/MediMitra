@@ -20,7 +20,7 @@ const actionsEl = $('actions');
 const inputEl = $('input');
 const sendEl = $('send');
 
-const state = { intakeId: newIntakeId(), concern: '', details: '', language: 'en' };
+const state = { intakeId: newIntakeId(), concern: '', details: '', language: 'en', turns: [], ai: false };
 window.medimitra = state; // handy in devtools during the demo
 
 // ---------- rendering helpers ----------
@@ -49,21 +49,38 @@ function typing(text) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Wait for one typed answer.
-function ask(placeholder) {
+// Wait for one typed answer, or a tap on one of the optional quick replies.
+function ask(placeholder, quickReplies) {
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (v) => {
+      if (settled) return;
+      settled = true;
+      inputEl.value = '';
+      inputEl.disabled = true; sendEl.disabled = true;
+      $('composer').onsubmit = (ev) => ev.preventDefault();
+      actionsEl.innerHTML = '';
+      me(v);
+      resolve(v);
+    };
+    actionsEl.innerHTML = '';
+    for (const q of quickReplies || []) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'chip';
+      b.textContent = q;
+      b.onclick = () => finish(q);
+      actionsEl.appendChild(b);
+    }
     inputEl.disabled = false; sendEl.disabled = false;
     inputEl.placeholder = placeholder || 'Type a message';
     inputEl.focus();
     $('composer').onsubmit = (e) => {
       e.preventDefault();
       const v = inputEl.value.trim();
-      if (!v) return;
-      inputEl.value = '';
-      inputEl.disabled = true; sendEl.disabled = true;
-      $('composer').onsubmit = (ev) => ev.preventDefault();
-      me(v);
-      resolve(v);
+      if (v) finish(v);
     };
+    scroll();
   });
 }
 
@@ -129,20 +146,23 @@ async function main() {
   $('restart').onclick = () => location.reload();
   const cfg = await api('GET', '/config');
   const fx = cfg.data.fixtures || {};
+  state.ai = Boolean(cfg.data.ai);
   const faked = [fx.voice && 'voice', fx.clinic && 'clinic'].filter(Boolean);
   if (faked.length) {
     $('banner').hidden = false;
     $('banner').textContent = `Demo fixtures on for ${faked.join(' + ')} (simulated, no real calls or bookings)`;
   }
+  console.log('[medimitra] ai follow-ups', state.ai ? 'on' : 'off');
   console.log('[medimitra] intakeId', state.intakeId);
 
   bot("Hi, I'm MediMitra, the clinic's assistant. I can't diagnose, but I can get you to the right doctor quickly.\n\nWhat's changed with your health?");
   state.concern = await ask('e.g. My knee hurts');
   if (await redFlagStop(state.concern)) return;
 
-  bot('When did it start, and what is it stopping you from doing?');
-  state.details = await ask('e.g. Since Saturday, stairs hurt');
-  if (await redFlagStop(state.details)) return;
+  if (await followUps('first', 4, [
+    { q: 'When did it start, and what is it stopping you from doing?', hint: 'e.g. Since Saturday, stairs hurt' },
+  ])) return;
+  state.details = answersSoFar();
 
   bot('Which language would you like to speak in?');
   state.language = await choose(LANGS.map((l) => ({ label: l.label, value: l.code })));
@@ -153,15 +173,78 @@ async function main() {
     { label: 'Continue in chat', value: 'chat' },
   ]);
 
-  let result = how === 'call' ? await callIntake() : null;
+  let result = null;
+  if (how === 'call') {
+    state.details = await draftDetails();
+    result = await callIntake();
+  }
   if (!result) result = await textIntake();
 
   const confirmed = await reviewSummary(result);
   await bookSlot(confirmed);
 }
 
-async function redFlagStop(text) {
-  if (!RED_FLAGS.test(text)) return false;
+// Call an /ai route. AI drives the chat: on failure retry once quietly,
+// then show "Try again" until it answers. No scripted substitute.
+async function aiCall(path, body, waitText) {
+  for (let attempt = 0; ; attempt++) {
+    const t = typing(waitText);
+    const r = await api('POST', path, body);
+    t.done();
+    if (r.ok) return r.data;
+    if (attempt === 0) continue;
+    error('I\'m having trouble thinking of the next step. Please try again.');
+    await choose([{ label: 'Try again', value: 'retry', primary: true }], { echo: false });
+  }
+}
+
+// Ask up to `max` follow-ups. With AI on (key set), the model picks the most
+// useful next question and quick replies from everything said so far.
+// Scripted questions are used only when no AI key is configured.
+// Returns true if the flow was stopped for a possible emergency.
+async function followUps(stage, max, scripted) {
+  let asked = 0;
+  for (let i = 0; i < max; i++) {
+    let q = null;
+    if (state.ai) {
+      const d = await aiCall('/ai/next', { concern: state.concern, turns: state.turns, language: stage === 'text' ? state.language : 'en', stage }, '…');
+      if (d.redFlag) return redFlagStop('', true);
+      if (d.done || !d.question) break;
+      q = { q: d.question, chips: d.quickReplies || [] };
+    } else {
+      const s = scripted[asked];
+      if (!s) break;
+      q = { q: s.q, hint: s.hint, chips: [] };
+    }
+    bot(q.q);
+    const a = await ask(q.hint, q.chips);
+    state.turns.push({ q: q.q, a });
+    asked++;
+    if (await redFlagStop(a)) return true;
+  }
+  // Hit the question cap: one more AI pass so an emergency in the last answer
+  // (in any language, not just the English keywords) still stops booking.
+  if (state.ai && asked >= max) {
+    const d = await aiCall('/ai/next', { concern: state.concern, turns: state.turns, language: stage === 'text' ? state.language : 'en', stage }, '…');
+    if (d.redFlag) return redFlagStop('', true);
+  }
+  return false;
+}
+
+function answersSoFar() {
+  return state.turns.map((t) => t.a.trim().replace(/[.\s]+$/, '')).filter(Boolean).join('. ');
+}
+
+// Short handoff for the call (and B's text intake): AI draft, or the
+// patient's own answers joined when no AI key is configured. Never invented.
+async function draftDetails() {
+  if (!state.ai) return answersSoFar();
+  const d = await aiCall('/ai/summary', { concern: state.concern, turns: state.turns }, 'Getting your details ready…');
+  return d.summary || answersSoFar();
+}
+
+async function redFlagStop(text, force) {
+  if (!force && !RED_FLAGS.test(text)) return false;
   error('This could be an emergency. Please call 112 or go to the nearest emergency department now. I have stopped booking so you are not delayed.');
   setStatus('Urgent: call 112');
   return true;
@@ -222,13 +305,13 @@ async function pollIntake(mode, waitingText) {
 
 // Text intake via B with consent=false. B only summarises what was typed.
 async function textIntake() {
-  bot('No problem, let\'s continue here. Where exactly is it (which side or spot), and is it getting better or worse?');
-  const where = await ask('e.g. Right knee, getting worse');
-  if (await redFlagStop(where)) throw new Error('stopped');
-  bot('Are you taking any medicines, or have you had problems there before? Say "none" if not.');
-  const history = await ask('e.g. None');
+  bot('No problem, let\'s continue here.');
+  if (await followUps('text', 3, [
+    { q: 'Where exactly is it (which side or spot), and is it getting better or worse?', hint: 'e.g. Right knee, getting worse' },
+    { q: 'Are you taking any medicines, or have you had problems there before? Say "none" if not.', hint: 'e.g. None' },
+  ])) throw new Error('stopped');
 
-  const details = [state.details, where, history].map((s) => s.trim()).filter(Boolean).join('. ');
+  const details = await draftDetails();
   state.details = details;
   const body = { intakeId: state.intakeId, concern: state.concern, details, language: state.language, consent: false };
 
