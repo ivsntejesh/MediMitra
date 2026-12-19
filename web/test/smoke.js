@@ -93,8 +93,52 @@ async function proxy() {
   } finally { p.kill(); fakeB.close(); }
 }
 
+async function aiRoutes() {
+  // Fake Sarvam on 3914: answers /next-style JSON, or hangs when asked to.
+  let hang = false;
+  let lastReq = null;
+  const fake = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      lastReq = { url: req.url, key: req.headers['api-subscription-key'], body: JSON.parse(body) };
+      if (hang) return; // never answer -> timeout
+      const isSummary = /handoff/.test(lastReq.body.messages[0].content);
+      const content = isSummary
+        ? '```json\n{"summary":"Right knee pain since Saturday, worse on stairs.","unknowns":["Medicines"]}\n```'
+        : '{"question":"Which knee is it?","quickReplies":["Left","Right","Both"],"done":false,"redFlag":false}';
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content } }] }));
+    });
+  }).listen(3914, '127.0.0.1');
+  const base = 'http://127.0.0.1:3915';
+  const p = start({ PORT: '3915', SARVAM_API_KEY: 'test-key', SARVAM_BASE_URL: 'http://127.0.0.1:3914', AI_TIMEOUT_MS: '500' });
+  const p2 = start({ PORT: '3916', SARVAM_API_KEY: '' });
+  try {
+    await waitUp(base);
+    assert.strictEqual((await j(base, 'GET', '/config')).data.ai, true);
+    let r = await j(base, 'POST', '/ai/next', { concern: 'My knee hurts', turns: [], language: 'en' });
+    assert.strictEqual(r.status, 200);
+    assert.deepStrictEqual(r.data, { question: 'Which knee is it?', quickReplies: ['Left', 'Right', 'Both'], done: false, redFlag: false });
+    assert.strictEqual(lastReq.url, '/v2/chat/completions');
+    assert.strictEqual(lastReq.key, 'test-key');
+    assert.strictEqual(lastReq.body.model, 'gemma4');
+    r = await j(base, 'POST', '/ai/summary', { concern: 'My knee hurts', turns: [{ q: 'Which knee?', a: 'Right' }] });
+    assert.strictEqual(r.data.summary, 'Right knee pain since Saturday, worse on stairs.');
+    hang = true;
+    r = await j(base, 'POST', '/ai/next', { concern: 'My knee hurts', turns: [] });
+    assert.deepStrictEqual(r, { status: 503, data: { error: 'ai_unavailable' } });
+    assert.strictEqual((await j(base, 'POST', '/ai/next', {})).status, 400);
+    await waitUp('http://127.0.0.1:3916');
+    assert.strictEqual((await j('http://127.0.0.1:3916', 'GET', '/config')).data.ai, false);
+    assert.strictEqual((await j('http://127.0.0.1:3916', 'POST', '/ai/next', { concern: 'x' })).status, 503);
+    console.log('ok ai');
+  } finally { p.kill(); p2.kill(); fake.close(); fake.closeAllConnections(); }
+}
+
 (async () => {
   await fixtures();
   await proxy();
+  await aiRoutes();
   console.log('all smoke tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -59,7 +59,8 @@ function publicView(rec) {
 }
 
 function textSummary(concern, details) {
-  const parts = [concern, details].map((s) => String(s || '').trim().replace(/[.\s]+$/, '')).filter(Boolean);
+  // A sends an AI-drafted or patient-worded details line; use it as-is when present.
+  const parts = (String(details || '').trim() ? [details] : [concern]).map((s) => String(s || '').trim().replace(/[.\s]+$/, '')).filter(Boolean);
   return parts.join('. ') + '.';
 }
 

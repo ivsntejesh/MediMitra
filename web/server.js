@@ -37,7 +37,9 @@ app.use((req, res, next) => {
 });
 
 app.get('/health', (req, res) => res.json({ ok: true }));
-app.get('/config', (req, res) => res.json({ fixtures: { voice: fakeVoice, clinic: fakeClinic } }));
+const ai = require('./ai');
+app.get('/config', (req, res) => res.json({ fixtures: { voice: fakeVoice, clinic: fakeClinic }, ai: ai.enabled() }));
+app.use('/ai', ai());
 
 if (fakeVoice) {
   app.use('/voice', require('./fixtures/voice')());
@@ -54,6 +56,7 @@ app.use(express.static(path.join(__dirname, 'public')));
 
 app.listen(PORT, '127.0.0.1', () => {
   console.log(`[web] MediMitra chat on http://localhost:${PORT}`);
+  console.log(`[web] ai follow-ups: ${ai.enabled() ? 'on (Sarvam ' + (process.env.SARVAM_MODEL || 'gemma4') + ')' : 'off (no SARVAM_API_KEY, scripted questions)'}`);
   console.log(`[web] voice: ${fakeVoice ? 'FIXTURE (local)' : VOICE_URL}  clinic: ${fakeClinic ? 'FIXTURE (local)' : CLINIC_URL}`);
 });
 
