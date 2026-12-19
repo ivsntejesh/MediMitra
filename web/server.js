@@ -55,6 +55,8 @@ if (fakeClinic) {
 app.use(express.static(path.join(__dirname, 'public')));
 
 app.listen(PORT, '127.0.0.1', () => {
+  const bot = require('./telegram').start({ port: PORT, aiEnabled: ai.enabled });
+  console.log(`[web] telegram bot: ${bot ? 'on (long polling)' : 'off (no TELEGRAM_BOT_TOKEN)'}`);
   console.log(`[web] MediMitra chat on http://localhost:${PORT}`);
   console.log(`[web] ai follow-ups: ${ai.enabled() ? 'on (Sarvam ' + (process.env.SARVAM_MODEL || 'sarvam-105b') + ')' : 'off (no SARVAM_API_KEY, scripted questions)'}`);
   console.log(`[web] voice: ${fakeVoice ? 'FIXTURE (local)' : VOICE_URL}  clinic: ${fakeClinic ? 'FIXTURE (local)' : CLINIC_URL}`);

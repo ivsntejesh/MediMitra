@@ -1,0 +1,412 @@
+'use strict';
+// Telegram patient channel (long polling, no public URL needed).
+// Runs the same intake as the web chat by calling this server's own routes
+// (/ai/*, /voice/*, /clinic/*), so fixtures, proxying and logs are shared.
+// Enabled when TELEGRAM_BOT_TOKEN is set. Synthetic patients only.
+
+const API_BASE = process.env.TELEGRAM_API_BASE || 'https://api.telegram.org';
+const POLL_TIMEOUT_S = 25;
+
+const LANGS = [
+  { code: 'en', label: 'English' },
+  { code: 'hi', label: 'हिन्दी Hindi' },
+  { code: 'kn', label: 'ಕನ್ನಡ Kannada' },
+  { code: 'ta', label: 'தமிழ் Tamil' },
+  { code: 'te', label: 'తెలుగు Telugu' },
+];
+const LANG_NAME = Object.fromEntries(LANGS.map((l) => [l.code, l.label.split(' ').pop()]));
+const RED_FLAGS = /(chest pain|can'?t breathe|cannot breathe|difficulty breathing|unconscious|fainted|seizure|heavy bleeding|bleeding a lot|stroke|face droop|suicid|kill myself|overdose)/i;
+const POLL_MS = 2000;
+const POLL_LIMIT_MS = { live: 5 * 60 * 1000, mock: 60 * 1000, text: 60 * 1000 };
+
+class Stopped extends Error {}
+
+function start({ port, aiEnabled }) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token) return null;
+  const local = `http://127.0.0.1:${port}`;
+  const tg = (method, body) => telegram(token, method, body);
+  const sessions = new Map(); // chatId -> Session
+  let offset = 0;
+  let running = true;
+
+  async function loop() {
+    try {
+      const me = await tg('getMe', {});
+      console.log(`[telegram] bot @${me.username} polling`);
+      await tg('deleteWebhook', { drop_pending_updates: false }).catch(() => {});
+    } catch (err) {
+      console.error(`[telegram] cannot reach bot API: ${err.message}`);
+    }
+    while (running) {
+      try {
+        const updates = await tg('getUpdates', { offset, timeout: POLL_TIMEOUT_S, allowed_updates: ['message', 'callback_query'] }, (POLL_TIMEOUT_S + 10) * 1000);
+        for (const u of updates) {
+          offset = u.update_id + 1;
+          handleUpdate(u).catch((e) => console.error('[telegram] update error', e.message));
+        }
+      } catch (err) {
+        console.error(`[telegram] poll error: ${err.message}`);
+        await sleep(3000);
+      }
+    }
+  }
+
+  async function handleUpdate(u) {
+    if (u.message && u.message.chat && u.message.chat.type === 'private') {
+      const chatId = u.message.chat.id;
+      const text = (u.message.text || '').trim();
+      if (!text) return;
+      if (text === '/start' || text === '/restart' || text === '/new' || !sessions.has(chatId)) {
+        const old = sessions.get(chatId);
+        if (old) old.stop();
+        const s = new Session(chatId);
+        sessions.set(chatId, s);
+        s.run().catch((e) => {
+          if (!(e instanceof Stopped)) {
+            console.error('[telegram] session error', e);
+            s.send('Something went wrong. Send /start to begin again.').catch(() => {});
+          }
+        });
+        return; // greeting asks for the concern
+
+      }
+      sessions.get(chatId).onText(text);
+    } else if (u.callback_query) {
+      const q = u.callback_query;
+      const chatId = q.message && q.message.chat.id;
+      tg('answerCallbackQuery', { callback_query_id: q.id }).catch(() => {});
+      const s = sessions.get(chatId);
+      if (s) s.onButton(q.data, q.message.message_id);
+    }
+  }
+
+  class Session {
+    constructor(chatId) {
+      this.chatId = chatId;
+      this.intakeId = 'tg-' + Math.random().toString(36).slice(2, 12);
+      this.concern = '';
+      this.details = '';
+      this.language = 'en';
+      this.turns = [];
+      this.transcript = []; // full chat, sent to B so the call continues from here
+      this.waiter = null;   // { kind: 'text'|'button', resolve, options, promptId, messageId }
+      this.promptSeq = 0;
+      this.stopped = false;
+    }
+
+    stop() {
+      this.stopped = true;
+      if (this.waiter) this.waiter.reject(new Stopped());
+      this.waiter = null;
+    }
+
+    check() { if (this.stopped) throw new Stopped(); }
+
+    async send(text, buttons) {
+      this.check();
+      const body = { chat_id: this.chatId, text };
+      if (buttons && buttons.length) {
+        body.reply_markup = { inline_keyboard: buttons.map((b) => [{ text: b.text.slice(0, 60), callback_data: b.data }]) };
+      }
+      const msg = await tg('sendMessage', body);
+      return msg.message_id;
+    }
+
+    async bot(text) {
+      this.transcript.push({ role: 'assistant', text });
+      return this.send(text);
+    }
+
+    typing() { tg('sendChatAction', { chat_id: this.chatId, action: 'typing' }).catch(() => {}); }
+
+    // Wait for typed text; optional quick replies as buttons (either works).
+    ask(question, quickReplies) {
+      this.check();
+      this.transcript.push({ role: 'assistant', text: question });
+      return new Promise(async (resolve, reject) => {
+        const promptId = String(++this.promptSeq);
+        const opts = (quickReplies || []).slice(0, 4);
+        const waiter = { kind: 'text', resolve, reject, promptId, options: opts };
+        this.waiter = waiter;
+        try {
+          waiter.messageId = await this.send(question, opts.map((o, i) => ({ text: o, data: `${promptId}:${i}` })));
+        } catch (e) { reject(e); }
+      }).then((a) => { this.transcript.push({ role: 'patient', text: a }); return a; });
+    }
+
+    // Buttons only. Resolves with the chosen option's value.
+    choose(text, options) {
+      this.check();
+      this.transcript.push({ role: 'assistant', text });
+      return new Promise(async (resolve, reject) => {
+        const promptId = String(++this.promptSeq);
+        const waiter = { kind: 'button', resolve, reject, promptId, options };
+        this.waiter = waiter;
+        try {
+          waiter.messageId = await this.send(text, options.map((o, i) => ({ text: o.label, data: `${promptId}:${i}` })));
+        } catch (e) { reject(e); }
+      });
+    }
+
+    onText(text) {
+      const w = this.waiter;
+      if (!w) return;
+      if (w.kind !== 'text') {
+        this.send('Please tap one of the buttons above.').catch(() => {});
+        return;
+      }
+      this.settle(w, text);
+    }
+
+    onButton(data, messageId) {
+      const w = this.waiter;
+      const [pid, idx] = String(data || '').split(':');
+      if (!w || pid !== w.promptId) return; // stale or double tap
+      const opt = w.options[Number(idx)];
+      if (opt === undefined) return;
+      const label = typeof opt === 'string' ? opt : opt.label;
+      this.send(`✓ ${label}`).catch(() => {});
+      this.settle(w, typeof opt === 'string' ? opt : opt.value, messageId);
+      if (w.kind === 'button') this.transcript.push({ role: 'patient', text: label });
+    }
+
+    settle(w, value) {
+      this.waiter = null;
+      if (w.messageId) tg('editMessageReplyMarkup', { chat_id: this.chatId, message_id: w.messageId, reply_markup: { inline_keyboard: [] } }).catch(() => {});
+      w.resolve(value);
+    }
+
+    async api(method, path, body) {
+      this.check();
+      try {
+        const res = await fetch(local + path, {
+          method,
+          headers: body ? { 'content-type': 'application/json' } : undefined,
+          body: body ? JSON.stringify(body) : undefined,
+        });
+        let data = {};
+        try { data = await res.json(); } catch (_) { /* empty */ }
+        return { ok: res.ok, status: res.status, data };
+      } catch (_) {
+        return { ok: false, status: 0, data: { error: 'network_error' } };
+      }
+    }
+
+    async aiCall(path, body) {
+      for (let attempt = 0; ; attempt++) {
+        this.typing();
+        const r = await this.api('POST', path, body);
+        if (r.ok) return r.data;
+        if (attempt === 0) continue;
+        await this.choose('I\'m having trouble thinking of the next step.', [{ label: 'Try again', value: 'retry' }]);
+      }
+    }
+
+    async redFlagStop(text, force) {
+      if (!force && !RED_FLAGS.test(text)) return false;
+      await this.send('⚠️ This could be an emergency. Please call 112 or go to the nearest emergency department now. I have stopped booking so you are not delayed.');
+      this.stopped = true;
+      return true;
+    }
+
+    async followUps(stage, max, scripted) {
+      let asked = 0;
+      const lang = stage === 'text' ? this.language : 'en';
+      for (let i = 0; i < max; i++) {
+        let q;
+        if (aiEnabled()) {
+          const d = await this.aiCall('/ai/next', { concern: this.concern, turns: this.turns, language: lang, stage });
+          if (d.redFlag) return this.redFlagStop('', true);
+          if (d.done || !d.question) break;
+          q = { q: d.question, chips: d.quickReplies || [] };
+        } else {
+          const s = scripted[asked];
+          if (!s) break;
+          q = { q: s, chips: [] };
+        }
+        const a = await this.ask(q.q, q.chips);
+        this.turns.push({ q: q.q, a });
+        asked++;
+        if (await this.redFlagStop(a)) return true;
+      }
+      if (aiEnabled() && asked >= max) {
+        const d = await this.aiCall('/ai/next', { concern: this.concern, turns: this.turns, language: lang, stage });
+        if (d.redFlag) return this.redFlagStop('', true);
+      }
+      return false;
+    }
+
+    answersSoFar() {
+      return this.turns.map((t) => t.a.trim().replace(/[.\s]+$/, '')).filter(Boolean).join('. ');
+    }
+
+    async draftDetails() {
+      if (!aiEnabled()) return this.answersSoFar();
+      const d = await this.aiCall('/ai/summary', { concern: this.concern, turns: this.turns });
+      return d.summary || this.answersSoFar();
+    }
+
+    intakeBody(consent) {
+      return {
+        intakeId: this.intakeId, concern: this.concern, details: this.details, language: this.language, consent,
+        channel: 'telegram', transcript: this.transcript.slice(-24).map((m) => ({ role: m.role, text: String(m.text).slice(0, 200) })),
+      };
+    }
+
+    async pollIntake(mode) {
+      const deadline = Date.now() + (POLL_LIMIT_MS[mode] || POLL_LIMIT_MS.mock);
+      while (Date.now() < deadline) {
+        await sleep(POLL_MS);
+        this.check();
+        const r = await this.api('GET', `/voice/intakes/${encodeURIComponent(this.intakeId)}`);
+        if (r.ok && r.data.status === 'complete') return { result: { summary: r.data.summary || '', unknowns: r.data.unknowns || [] } };
+        if (r.ok && r.data.status === 'failed') return { why: `The call didn't complete${r.data.error ? ` (${r.data.error})` : ''}.` };
+        if (!r.ok && r.status !== 0 && r.status !== 503) return { why: `Couldn't check the call (${r.data.error || r.status}).` };
+      }
+      return { why: 'The call is taking longer than expected.' };
+    }
+
+    async callIntake() {
+      for (;;) {
+        const start = await this.api('POST', '/voice/intakes', this.intakeBody(true));
+        let outcome;
+        if (!start.ok) {
+          outcome = { why: start.status === 503 || start.status === 0 ? 'The calling service is not reachable right now.' : `The call could not start (${start.data.error || start.status}).` };
+        } else {
+          const mode = start.data.mode || 'mock';
+          await this.send(mode === 'live' ? '📞 Calling your registered number now. Please pick up.' : '📞 Starting a simulated call (demo mode)…');
+          outcome = await this.pollIntake(mode);
+        }
+        if (outcome.result) return outcome.result;
+        const next = await this.choose(outcome.why, [
+          { label: 'Try again', value: 'retry' },
+          { label: 'Continue in chat', value: 'chat' },
+        ]);
+        if (next === 'chat') return null;
+      }
+    }
+
+    async textIntake() {
+      await this.bot('No problem, let\'s continue here.');
+      if (await this.followUps('text', 3, [
+        'Where exactly is it (which side or spot), and is it getting better or worse?',
+        'Are you taking any medicines, or have you had problems there before? Say "none" if not.',
+      ])) throw new Stopped();
+      this.details = await this.draftDetails();
+      for (;;) {
+        const start = await this.api('POST', '/voice/intakes', this.intakeBody(false));
+        const outcome = start.ok ? await this.pollIntake('text') : { why: 'I couldn\'t reach the intake service.' };
+        if (outcome.result) return outcome.result;
+        const next = await this.choose(outcome.why, [
+          { label: 'Try again', value: 'retry' },
+          { label: 'Use my own words', value: 'own' },
+        ]);
+        if (next === 'own') return { summary: `${this.concern}. ${this.details}.`.replace(/\.\./g, '.'), unknowns: [] };
+      }
+    }
+
+    async review(result) {
+      let summary = result.summary;
+      let unknowns = result.unknowns || [];
+      for (;;) {
+        const text = `Here's what I'll share with the doctor:\n\n📝 ${summary}` + (unknowns.length ? `\n\nStill unknown: ${unknowns.join(', ')}` : '') + '\n\nIs this right?';
+        const v = await this.choose(text, [
+          { label: '✅ Looks right, find a doctor', value: 'ok' },
+          { label: '✏️ Fix something', value: 'edit' },
+        ]);
+        if (v === 'ok') return { summary, unknowns };
+        const fixed = await this.ask('Send the corrected summary in one message (for example change left to right).');
+        if (fixed.trim()) summary = fixed.trim();
+      }
+    }
+
+    async book(confirmed) {
+      let anyLanguage = false;
+      for (;;) {
+        const q = anyLanguage ? '' : `?language=${encodeURIComponent(this.language)}`;
+        const r = await this.api('GET', `/clinic/slots${q}`);
+        if (!r.ok) {
+          await this.choose('I couldn\'t load appointment times.', [{ label: 'Try again', value: 'retry' }]);
+          continue;
+        }
+        const slots = r.data.slots || [];
+        if (!slots.length) {
+          const opts = [{ label: 'Refresh', value: 'refresh' }];
+          if (!anyLanguage) opts.push({ label: 'Show any language', value: 'any' });
+          const v = await this.choose(anyLanguage ? 'There are no open times right now.' : `No open times with a ${LANG_NAME[this.language] || this.language}-speaking doctor right now.`, opts);
+          if (v === 'any') anyLanguage = true;
+          continue;
+        }
+        const slot = await this.choose('These doctors are available. Pick a time:', slots.slice(0, 8).map((s) => ({
+          label: `${s.doctor} · ${fmtIST(s.startsAt)} · ${LANG_NAME[s.language] || s.language}`, value: s,
+        })));
+        const body = {
+          intakeId: this.intakeId, slotId: slot.slotId, language: slot.language || this.language,
+          summary: confirmed.summary, unknowns: confirmed.unknowns,
+        };
+        for (;;) {
+          const b = await this.api('POST', '/clinic/bookings', body);
+          if (b.status === 409) { await this.send('Sorry, someone just took that time. Here are the latest times.'); break; }
+          if (b.ok && b.data.status === 'confirmed') {
+            await this.send(`✅ Appointment confirmed\n\nDoctor: ${slot.doctor}\nWhen: ${fmtIST(slot.startsAt)}\nLanguage: ${LANG_NAME[slot.language] || slot.language}\nBooking: ${b.data.bookingId}\n\n${slot.doctor} will get your summary before the visit, so you won't need to repeat yourself. Send /start for a new request.`);
+            console.log(`[telegram] booked ${b.data.bookingId} intakeId=${this.intakeId}`);
+            return;
+          }
+          const v = await this.choose(`The booking didn't go through (${b.data.error || b.status || 'network'}).`, [
+            { label: 'Try again', value: 'retry' },
+            { label: 'Pick another time', value: 'other' },
+          ]);
+          if (v === 'other') break;
+        }
+      }
+    }
+
+    async run() {
+      console.log(`[telegram] new session intakeId=${this.intakeId}`);
+      this.concern = await this.ask('Hi, I\'m MediMitra, the clinic\'s assistant. I can\'t diagnose, but I can get you to the right doctor quickly.\n\nWhat\'s changed with your health?');
+      if (await this.redFlagStop(this.concern)) return;
+      if (await this.followUps('first', 4, ['When did it start, and what is it stopping you from doing?'])) return;
+      this.details = this.answersSoFar();
+
+      this.language = await this.choose('Which language would you like to speak in?', LANGS.map((l) => ({ label: l.label, value: l.code })));
+      const how = await this.choose('Thanks. A short call is the quickest way to get the details right. Shall I call you now, or would you rather continue here?', [
+        { label: '📞 Call me now', value: 'call' },
+        { label: '💬 Continue in chat', value: 'chat' },
+      ]);
+      let result = null;
+      if (how === 'call') {
+        this.details = await this.draftDetails();
+        result = await this.callIntake();
+      }
+      if (!result) result = await this.textIntake();
+      const confirmed = await this.review(result);
+      await this.book(confirmed);
+    }
+  }
+
+  loop();
+  return { stop: () => { running = false; } };
+}
+
+async function telegram(token, method, body, timeoutMs = 15000) {
+  const res = await fetch(`${API_BASE}/bot${token}/${method}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!data.ok) throw new Error(`${method} failed: ${data.description || res.status}`);
+  return data.result;
+}
+
+function fmtIST(iso) {
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata', weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true,
+  }).format(new Date(iso)) + ' IST';
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+module.exports = { start };

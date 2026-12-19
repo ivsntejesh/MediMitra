@@ -25,3 +25,20 @@ Flow: concern -> when/impact -> language -> "Call me now" or "Continue in chat" 
 - Chat path: two more questions, then `POST /voice/intakes` with `consent:false`. B summarises only what was typed. If B is down, the patient can use their own words; nothing is invented.
 - Booking: `GET /clinic/slots?language=`, `POST /clinic/bookings` with the corrected summary. Buttons lock on first tap. 409 refreshes slots. Retries reuse the same intakeId + slotId so C replays.
 - Possible emergencies (chest pain, breathing trouble, etc.) stop the flow and tell the patient to call 112.
+
+## Telegram bot (patient channel)
+
+Set `TELEGRAM_BOT_TOKEN` in `web/.env` (create a bot with @BotFather) and start the server as usual. The bot uses long polling, so it needs no public URL or webhook. It starts with the server and logs `[telegram] bot @name polling`.
+
+The bot runs the same intake as the web chat by calling this server's own `/ai`, `/voice` and `/clinic` routes, so fixtures, proxying and logs are shared. Private chats only. `/start` begins a new request with a fresh `intakeId` (`tg-...`). Buttons lock after one tap.
+
+Note: `memory/` also has a Telegram webhook adapter. Don't register a webhook for the same bot while this one is polling; the bot clears any webhook on startup.
+
+## Call continues from the chat
+
+`POST /voice/intakes` now also carries two optional, additive fields (contract v1 otherwise unchanged):
+
+- `channel`: `"web"` or `"telegram"`
+- `transcript`: the chat so far, `[{ "role": "patient" | "assistant", "text": "..." }]`, last 24 turns, 200 chars each
+
+`details` is the AI-drafted handoff line. B should put `transcript` and `details` into the Bolna agent's `user_data` so the call opens from what the patient already said.
