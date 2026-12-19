@@ -112,11 +112,20 @@ function start({ port, aiEnabled }) {
 
     check() { if (this.stopped) throw new Stopped(); }
 
+    // Options are a reply keyboard, so a tap is sent as the patient's own
+    // message (right-hand side) and matched back to the option by its text.
     async send(text, buttons) {
       this.check();
       const body = { chat_id: this.chatId, text };
       if (buttons && buttons.length) {
-        body.reply_markup = { inline_keyboard: buttons.map((b) => [{ text: b.text.slice(0, 60), callback_data: b.data }]) };
+        body.reply_markup = {
+          keyboard: buttons.map((b) => [{ text: b.text.slice(0, 60) }]),
+          one_time_keyboard: true, resize_keyboard: true, is_persistent: false,
+        };
+        this.kbShown = true;
+      } else if (this.kbShown) {
+        body.reply_markup = { remove_keyboard: true };
+        this.kbShown = false;
       }
       const msg = await tg('sendMessage', body);
       return msg.message_id;
@@ -139,7 +148,7 @@ function start({ port, aiEnabled }) {
         const waiter = { kind: 'text', resolve, reject, promptId, options: opts };
         this.waiter = waiter;
         try {
-          waiter.messageId = await this.send(question, opts.map((o, i) => ({ text: o, data: `${promptId}:${i}` })));
+          waiter.messageId = await this.send(question, opts.map((o) => ({ text: o })));
         } catch (e) { reject(e); }
       }).then((a) => { this.transcript.push({ role: 'patient', text: a }); return a; });
     }
@@ -153,7 +162,7 @@ function start({ port, aiEnabled }) {
         const waiter = { kind: 'button', resolve, reject, promptId, options };
         this.waiter = waiter;
         try {
-          waiter.messageId = await this.send(text, options.map((o, i) => ({ text: o.label, data: `${promptId}:${i}` })));
+          waiter.messageId = await this.send(text, options.map((o) => ({ text: o.label })));
         } catch (e) { reject(e); }
       });
     }
@@ -169,6 +178,7 @@ function start({ port, aiEnabled }) {
             chat_id: this.chatId, text: question,
             reply_markup: { keyboard: [[{ text: '📱 Share my number', request_contact: true }]], one_time_keyboard: true, resize_keyboard: true },
           });
+          this.kbShown = true;
         } catch (e) { reject(e); }
       });
     }
@@ -182,8 +192,15 @@ function start({ port, aiEnabled }) {
       const w = this.waiter;
       if (!w) return;
       if (w.kind === 'phone') { this.settle(w, text); return; }
-      if (w.kind !== 'text') {
-        this.send('Please tap one of the buttons above.').catch(() => {});
+      if (w.kind === 'button') {
+        const norm = (x) => String(x).trim().slice(0, 60).toLowerCase();
+        const opt = w.options.find((o) => norm(o.label) === norm(text));
+        if (!opt) {
+          this.send('Please tap one of the options below.', w.options.map((o) => ({ text: o.label }))).catch(() => {});
+          return;
+        }
+        this.transcript.push({ role: 'patient', text: opt.label });
+        this.settle(w, opt.value);
         return;
       }
       this.settle(w, text);
@@ -196,14 +213,12 @@ function start({ port, aiEnabled }) {
       const opt = w.options[Number(idx)];
       if (opt === undefined) return;
       const label = typeof opt === 'string' ? opt : opt.label;
-      this.send(`✓ ${label}`).catch(() => {});
       this.settle(w, typeof opt === 'string' ? opt : opt.value, messageId);
       if (w.kind === 'button') this.transcript.push({ role: 'patient', text: label });
     }
 
     settle(w, value) {
       this.waiter = null;
-      if (w.messageId) tg('editMessageReplyMarkup', { chat_id: this.chatId, message_id: w.messageId, reply_markup: { inline_keyboard: [] } }).catch(() => {});
       w.resolve(value);
     }
 
@@ -267,6 +282,7 @@ function start({ port, aiEnabled }) {
         raw = await this.askPhone('That doesn\'t look like a phone number. Please try again, for example +91 98xxxxxxxx.');
       }
       await tg('sendMessage', { chat_id: this.chatId, text: 'Thanks.', reply_markup: { remove_keyboard: true } }).catch(() => {});
+      this.kbShown = false;
 
       this.details = await this.draftDetails();
       const intake = await this.api('POST', '/voice/intakes', this.intakeBody(false));
