@@ -52,11 +52,32 @@ function liveConfig(env) {
   };
 }
 
+// CALL_ONLY_TO (comma-separated E.164) limits every Bolna call this service
+// places: intake, briefing, visit notes, follow-up and scheduled callbacks.
+function guardNumbers(bolna, env) {
+  const allow = env.CALL_ONLY_TO ? env.CALL_ONLY_TO.split(',').map(s => s.trim()).filter(Boolean) : null;
+  if (!allow) return bolna;
+  return { ...bolna, placeCall(opts) {
+    if (!allow.includes(opts?.to)) return Promise.reject(Object.assign(new Error('number_not_in_CALL_ONLY_TO'), { status: 400 }));
+    return bolna.placeCall(opts);
+  } };
+}
+
+// Doctor brief once the patient has confirmed (or corrected) their summary.
+function confirmedBrief({ summary, unknowns, language, patientName, booking }) {
+  const end = s => String(s).trim().replace(/[.\s]+$/, '') + '.';
+  const parts = [`${patientName ? 'Patient ' + patientName : 'The patient'} confirmed this summary: ` + end(summary)];
+  if (unknowns?.length) parts.push('Still unknown: ' + end(unknowns.join(', ')));
+  parts.push(booking ? `Booked with ${booking.doctor || 'a doctor'}${booking.startsAt ? ' at ' + booking.startsAt : ''}.` : 'No visit is booked yet.');
+  if (LANGUAGE_NAMES[language]) parts.push(`Patient prefers ${LANGUAGE_NAMES[language]}.`);
+  return parts.join(' ').slice(0, 1000);
+}
+
 function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.now, mockDelayMs=3000, log=console}={}) {
   const live = liveConfig(env);
   // BRIEF_DOCTOR_AFTER_INTAKE=off keeps doctor calls to bookings and emergencies.
   const briefAfterIntake = (env.BRIEF_DOCTOR_AFTER_INTAKE || 'on') !== 'off';
-  const bolna = live ? bolnaClient({apiKey:env.BOLNA_API_KEY, baseUrl:env.BOLNA_API_URL || undefined, fetcher}) : null;
+  const bolna = live ? guardNumbers(bolnaClient({apiKey:env.BOLNA_API_KEY, baseUrl:env.BOLNA_API_URL || undefined, fetcher}), env) : null;
   if (memory === undefined) {
     memory = env.MEMORY_URL
       ? import('../memory/client.js').then(({memoryClient})=>memoryClient({url:env.MEMORY_URL,token:env.MEMORY_TOKEN,patientId:env.MEMORY_PATIENT_ID}))
@@ -68,7 +89,7 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
   // Only the clinic may start these calls. The authenticated clinic and
   // booking-specific Telegram watcher can read the confirmed debrief.
   app.use((req,res,next)=>{
-    const guarded=req.path.match(/^\/debriefs(?:\/|$)/i) || (req.method==='POST' && /^\/briefings\/?$/i.test(req.path))
+    const guarded=req.path.match(/^\/(debriefs|handoffs)(?:\/|$)/i) || (req.method==='POST' && /^\/briefings\/?$/i.test(req.path))
     if(guarded && env.DOCTOR_CALL_SECRET && !sameSecret(req.headers.authorization,'Bearer '+env.DOCTOR_CALL_SECRET))
       return res.status(401).json({error:'unauthorized'})
     next()
@@ -147,7 +168,8 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
             .catch(() => {}); // Logged inside; the patient's status is not held up.
           // Every other finished intake also briefs the doctor, booked or not.
           // A booking made during the call is briefed by the clinic instead.
-          else if (briefAfterIntake && !record.booking) placeBriefing('intake-' + record.intakeId, record.intakeId,
+          // Telegram briefs once the patient confirms the summary (/handoffs).
+          else if (briefAfterIntake && !record.booking && record.channel !== 'telegram') placeBriefing('intake-' + record.intakeId, record.intakeId,
             intakeBrief({ ...result, language: record.language }), record.patientId)
             .catch(() => {}); // Logged inside.
         } else if (result.state === 'failed') {
@@ -169,7 +191,7 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
   app.get('/health', (_, res) => res.json({ ok: true, mode: live ? 'live' : 'mock' }));
 
   app.post('/intakes', async (req, res) => {
-    const { intakeId, concern, details, language, consent, patientId } = req.body || {};
+    const { intakeId, concern, details, language, consent, patientId, channel } = req.body || {};
     if (!validId(intakeId) || !validText(concern) || !validText(language) || typeof consent !== 'boolean' || (details != null && typeof details !== 'string') || (patientId != null && !validId(patientId))) {
       return res.status(400).json({ error: 'invalid_input' });
     }
@@ -191,7 +213,7 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
       return res.status(202).json(view(record));
     }
     if (live) {
-      const record = { intakeId, patientId, status: 'pending', mode: 'live', startedAt: now(), concern, details, language };
+      const record = { intakeId, patientId, status: 'pending', mode: 'live', startedAt: now(), concern, details, language, channel };
       intakes.set(intakeId, record);
       try {
         record.executionId = await bolna.placeCall({
@@ -282,7 +304,7 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
   // Questions the doctor asked on the briefing call that the brief could not
   // answer. The patient channel (Telegram) asks the patient and posts back.
   function mockQuestions(brief) {
-    const unknown = /Unknown: ([^.]+)\./.exec(brief || '');
+    const unknown = /Unknown: ([^.]+)\./i.exec(brief || '');
     return unknown ? unknown[1].split(',').map(s => s.trim()).filter(Boolean).slice(0, 5)
       .map(u => `The doctor asked about "${u}". What can you tell them?`) : [];
   }
@@ -363,6 +385,30 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
     saveBriefings();
     log.log('[voice] patient answered doctor questions', key, entry.answers.length + '/' + entry.questions.length);
     res.json({ ...briefingView(key, entry), savedToRecord: saved });
+  });
+
+  // The patient confirmed (or corrected) their summary in Telegram: call the
+  // doctor with it now, once per intake, booked or not. The key matches the
+  // post-call briefing so the bot's question watcher finds it. The summary
+  // itself is already on the patient's record for the doctor page.
+  app.post('/handoffs', async (req, res) => {
+    const { intakeId, encounterId, patientId, summary, unknowns, language, patientName, booking } = req.body || {};
+    const optionalText = (x, max) => x == null || (typeof x === 'string' && x.length <= max);
+    if (!validId(intakeId) || (encounterId != null && !validId(encounterId)) || (patientId != null && !validId(patientId)) ||
+      !validText(summary) || (unknowns != null && !(Array.isArray(unknowns) && unknowns.length <= 10 && unknowns.every(validText))) ||
+      !optionalText(language, 10) || !optionalText(patientName, 60) || (booking != null && typeof booking !== 'object'))
+      return res.status(400).json({ error: 'invalid_input' });
+    const key = 'intake-' + intakeId;
+    const brief = confirmedBrief({ summary, unknowns, language, patientName,
+      booking: booking && { doctor: optionalText(booking.doctor, 100) ? booking.doctor : '', startsAt: optionalText(booking.startsAt, 40) ? booking.startsAt : '' } });
+    if (!briefAfterIntake) return res.status(202).json({ bookingId: key, status: 'skipped' });
+    try {
+      const result = await placeBriefing(key, encounterId || intakeId, brief, patientId);
+      log.log('[voice] doctor handoff', key, result.status);
+      return res.status(202).json({ bookingId: key, ...result });
+    } catch (err) {
+      return res.status(502).json({ error: err.uncertain ? 'briefing_status_unknown' : err.message === 'number_not_in_CALL_ONLY_TO' ? err.message : 'briefing_not_started' });
+    }
   });
 
   // A and the Telegram bot call this when the chat stops for a possible

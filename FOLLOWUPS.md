@@ -1,5 +1,26 @@
 # Consultation reports and follow-ups
 
+## Telegram loop: summary, doctor call, visit notes, check-in
+
+1. When the patient confirms (or corrects) the summary on Telegram, it is on
+   the doctor page straight away under **Not booked yet**, booked or not. The
+   bot posts it to the doctor's Telegram chat (`DOCTOR_TELEGRAM_IDS` in
+   `web/.env`) and voice calls the doctor (Briefing agent, `TEST_DOCTOR_PHONE`)
+   with it, once per intake. A booking still gets the brief 10 minutes before.
+2. After the visit the doctor sends `/callback N` (N from the message or
+   `/patients`) or taps **Call me for visit notes** on the page. Bolna's Doctor
+   Debrief agent calls the doctor for the diagnosis, medicines, days and the
+   follow-up interval, reads them back, and the confirmed notes go on the
+   patient's record and to the patient on Telegram. The doctor gets a copy.
+3. On the follow-up day the patient gets a Bolna check-in call (live, needs
+   `BOLNA_FOLLOWUP_AGENT_ID`) and a Telegram check-in (better, same, worse).
+   Both answers go on the record; the doctor chat gets the Telegram answer and
+   a warning when the patient feels worse. For a demo set
+   `FOLLOWUP_DAY_MINUTES=1` in `voice/.env` so 3 days becomes 3 minutes.
+
+`CALL_ONLY_TO` now limits every call voice places. Bot state for these steps
+is in `web/.handoffs.json` (git-ignored, synthetic data only).
+
 ## From the booking to the doctor’s call
 
 Start with `VOICE_MODE=mock node start-demo.js`. Create an appointment in the

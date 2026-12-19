@@ -13,7 +13,8 @@ function followupWorker({env,fetcher=fetch,bolna,log=console,contextFor=()=>null
   const live=env.VOICE_MODE==='live'
   function recipientFor(patientId) {
     if (env.FOLLOWUP_RECIPIENTS_FILE) return JSON.parse(readFileSync(env.FOLLOWUP_RECIPIENTS_FILE,'utf8'))[patientId]
-    return live && env.TEST_PATIENT_PHONE ? {phone:env.TEST_PATIENT_PHONE,consent:true} : null
+    if (live) return env.TEST_PATIENT_PHONE ? {phone:env.TEST_PATIENT_PHONE,consent:true} : null
+    return {phone:'+910000000000',consent:true} // mock: nothing is dialled
   }
   async function post(path,body) {
     const response=await fetcher(env.MEMORY_URL+path,{method:'POST',redirect:'error',
@@ -68,7 +69,14 @@ function followupWorker({env,fetcher=fetch,bolna,log=console,contextFor=()=>null
                 booking_id:ctx.bookingId||job.encounterId,
                 concern:ctx.concern||'your recent visit'}})
             calls.set(job.id,{executionId,job})
-          } else status='unknown'
+          } else {
+            // Mock mode: no phone rings. Record that the check-in ran so the
+            // doctor page shows the loop end to end.
+            await post('/v1/updates',{patientId:job.patientId,encounterId:job.encounterId,
+              text:'Simulated follow-up check-in call (mock mode, no phone rang). No patient answers were recorded.',
+              requestKey:'followup-call-'+job.id}).catch(()=>{})
+            log.log('[voice] simulated follow-up call',job.id)
+          }
         } catch (err) { status=err.uncertain?'unknown':'failed' }
         await post('/v1/followups/status',{id:job.id,status})
       }
@@ -78,7 +86,7 @@ function followupWorker({env,fetcher=fetch,bolna,log=console,contextFor=()=>null
   return {tick,start() {
     if (env.FOLLOWUPS_ENABLED !== '1') return
     if (live && !env.BOLNA_FOLLOWUP_AGENT_ID) throw Error('BOLNA_FOLLOWUP_AGENT_ID required')
-    timer=setInterval(tick,30000)
+    timer=setInterval(tick,Number(env.FOLLOWUP_POLL_MS)||30000)
     timer.unref()
     void tick()
   },stop(){clearInterval(timer)}}

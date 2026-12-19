@@ -1,5 +1,7 @@
 'use strict';
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const media = require('./patient-media');
 // Telegram patient channel (long polling, no public URL needed).
 // Runs the same intake as the web chat by calling this server's own routes
@@ -23,6 +25,11 @@ const DOCTOR_NOTE_POLL_MS = Number(process.env.DOCTOR_NOTE_POLL_MS) || 20000;
 const EMERGENCY_BRIEF_DELAY_MS = Number(process.env.EMERGENCY_BRIEF_DELAY_MS) || 60000;
 const SCHEDULED_POLL_MS = 5000; // loopback only, so cheap
 const POLL_LIMIT_MS = { live: 5 * 60 * 1000, mock: 60 * 1000, text: 60 * 1000 };
+// Doctor chats (comma-separated Telegram chat IDs). Those chats get new
+// patient summaries and can send /callback to record visit notes by phone.
+const doctorChats = () => new Set(String(process.env.DOCTOR_TELEGRAM_IDS || '').split(',').map((s) => s.trim()).filter(Boolean));
+const CHECKIN_IDLE_MS = Number(process.env.CHECKIN_IDLE_MS) || 10 * 60e3;
+const HANDOFFS_FILE = process.env.HANDOFFS_FILE || path.join(__dirname, '.handoffs.json');
 
 class Stopped extends Error {}
 
@@ -69,6 +76,12 @@ function start({ port, aiEnabled }) {
         return;
       }
       const m = u.message;
+      if (doctorChats().has(String(chatId))) { if (text) await onDoctorText(chatId, text); return; }
+      if (text === '/doctor') {
+        console.log(`[telegram] doctor access asked by chat ${chatId}; add it to DOCTOR_TELEGRAM_IDS in web/.env`);
+        await say(chatId, `To use this chat as the doctor's chat, add ${chatId} to DOCTOR_TELEGRAM_IDS in web/.env and restart the web service.`);
+        return;
+      }
       if (m.from && m.from.first_name) firstNames.set(chatId, String(m.from.first_name).trim().slice(0, 60));
       if (m.voice || m.audio || m.document || (m.photo && m.photo.length)) { await onMedia(chatId, m); return; }
       if (!text) return;
@@ -84,6 +97,143 @@ function start({ port, aiEnabled }) {
 
   const patientIdFor = (chatId) => 'tg-' + crypto.createHash('sha256').update('medimitra:' + chatId).digest('hex').slice(0, 16);
   const say = (chatId, text) => tg('sendMessage', { chat_id: chatId, text }).catch(() => {});
+
+  // ---- Doctor handoff --------------------------------------------------
+  // One entry per confirmed intake (encounter), numbered for the doctor's
+  // /callback. Saved to HANDOFFS_FILE so a restart keeps the numbers and the
+  // pending patient check-ins. Synthetic demo data only.
+  const handoffs = new Map(); // intakeId (encounter) -> entry
+  try {
+    if (fs.existsSync(HANDOFFS_FILE)) for (const e of JSON.parse(fs.readFileSync(HANDOFFS_FILE, 'utf8'))) handoffs.set(e.intakeId, e);
+  } catch (e) { console.log('[telegram] could not read handoffs file', e.message); }
+  function saveHandoffs() {
+    try {
+      const keep = [...handoffs.values()].filter((e) => Date.now() - Date.parse(e.confirmedAt) < 14 * 864e5);
+      fs.writeFileSync(HANDOFFS_FILE + '.tmp', JSON.stringify(keep), { mode: 0o600 });
+      fs.renameSync(HANDOFFS_FILE + '.tmp', HANDOFFS_FILE);
+    } catch (e) { console.log('[telegram] could not save handoffs', e.message); }
+  }
+  const nextNumber = () => 1 + Math.max(0, ...[...handoffs.values()].map((e) => e.n || 0));
+  const debriefKey = (e) => e.bookingId || 'visit-' + e.intakeId;
+  const secretHeader = () => (process.env.DOCTOR_CALL_SECRET ? { Authorization: 'Bearer ' + process.env.DOCTOR_CALL_SECRET } : {});
+  const tellDoctors = (text) => Promise.all([...doctorChats()].map((id) => say(id, text.slice(0, 4000))));
+  const who = (e) => `#${e.n} ${e.patientName || 'Patient'}`;
+
+  async function localCall(method, p, body) {
+    try {
+      const res = await fetch(local + p, { method, headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...secretHeader() },
+        body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(15000) });
+      return { ok: res.ok, status: res.status, data: await res.json().catch(() => ({})) };
+    } catch (_) { return { ok: false, status: 0, data: { error: 'network_error' } }; }
+  }
+
+  // The patient confirmed (or corrected) the summary: it is already on the
+  // record (doctor page). Now tell the doctor and call them with it, once.
+  async function handoff(session, summary, unknowns) {
+    const intakeId = session.intakeId.replace(/-r\d+$/, '');
+    let e = handoffs.get(intakeId);
+    const fresh = !e;
+    if (!e) {
+      e = { n: nextNumber(), intakeId, patientId: session.patientId, chatId: session.chatId, language: session.language,
+        patientName: firstNames.get(session.chatId) || null, confirmedAt: new Date().toISOString() };
+      handoffs.set(intakeId, e);
+    }
+    Object.assign(e, { summary, unknowns: unknowns || [] });
+    saveHandoffs();
+    if (!fresh) return e;
+    const r = await localCall('POST', '/voice/handoffs', { intakeId, patientId: e.patientId, summary: summary.slice(0, 1000),
+      unknowns: (unknowns || []).filter((u) => typeof u === 'string' && u.trim()).slice(0, 10), language: e.language,
+      ...(e.patientName ? { patientName: e.patientName } : {}) });
+    e.briefing = r.ok ? r.data.status : 'failed';
+    saveHandoffs();
+    console.log(`[telegram] handoff ${who(e)} intakeId=${intakeId} briefing=${e.briefing}${r.ok ? '' : ' ' + (r.data.error || r.status)}`);
+    const call = r.ok ? (r.data.status === 'simulated' ? '📞 Simulated briefing call (demo mode, no phone rings).' : r.data.status === 'skipped' ? '' : '📞 Calling you now with this brief.')
+      : `⚠️ The briefing call didn't start (${r.data.error || 'voice unavailable'}).`;
+    await tellDoctors(`🆕 New patient summary ${who(e)} (${LANG_NAME[e.language] || e.language})\n\n📝 ${summary}` +
+      (e.unknowns.length ? `\n\nStill unknown: ${e.unknowns.join(', ')}` : '') + `\n\n${call}\nAfter the visit, send /callback ${e.n} and I'll call you to record your notes.`);
+    watchDoctorQuestions(session, 'intake-' + intakeId);
+    watchDebrief(session.chatId, 'visit-' + intakeId, { intakeId });
+    return e;
+  }
+
+  function findHandoff(ref) {
+    const r = String(ref || '').trim().replace(/^#/, '');
+    const all = [...handoffs.values()].sort((a, b) => b.n - a.n);
+    if (!r) return all[0] || null;
+    return all.find((e) => String(e.n) === r || e.intakeId === r || e.bookingId === r || e.patientId === r) || null;
+  }
+
+  async function onDoctorText(chatId, text) {
+    const [cmd, ...rest] = text.split(/\s+/);
+    const arg = rest.join(' ');
+    if (cmd === '/patients' || cmd === '/start' || cmd === '/help') {
+      const list = [...handoffs.values()].sort((a, b) => b.n - a.n).slice(0, 10).map((e) =>
+        `${who(e)} · ${when(e.confirmedAt)} · ${e.bookingId ? `booked ${e.doctor || ''} ${e.startsAt ? when(e.startsAt) : ''}`.trim() : 'not booked'}\n   ${String(e.summary).slice(0, 120)}` +
+        (e.visitNotes ? '\n   ✅ visit notes saved' : ''));
+      return say(chatId, `🩺 MediMitra doctor chat\n\n${list.length ? list.join('\n\n') : 'No confirmed patient summaries yet.'}\n\nCommands:\n/callback N  call me to record visit notes for patient N\n/patients  this list`);
+    }
+    if (cmd === '/callback') {
+      const e = findHandoff(arg);
+      if (!e) return say(chatId, arg ? `I couldn't find patient "${arg}". Send /patients for the list.` : 'No patients yet. Send /patients for the list.');
+      const key = debriefKey(e);
+      const r = await localCall('POST', '/voice/debriefs', {
+        bookingId: key, intakeId: e.bookingIntakeId || e.intakeId, patientId: e.patientId,
+        ...(e.patientName ? { patientName: e.patientName } : {}), ...(e.doctor ? { doctor: e.doctor } : {}), ...(e.startsAt ? { startsAt: e.startsAt } : {}),
+        language: LANG_NAME[e.language] ? e.language : 'en', concern: String(e.summary).slice(0, 1000),
+        brief: `Visit notes for ${e.patientName || 'the patient'}. Their confirmed summary: ${e.summary}`.slice(0, 1000),
+      });
+      console.log(`[telegram] doctor /callback ${who(e)} key=${key} -> ${r.status} ${r.data.status || r.data.error || ''}`);
+      if (!r.ok) return say(chatId, `⚠️ I couldn't start the visit-notes call for ${who(e)} (${r.data.error || 'voice unavailable'}).`);
+      watchVisitNotes(chatId, e, key);
+      return say(chatId, r.data.status === 'simulated'
+        ? `📞 Simulated visit-notes call for ${who(e)} (demo mode, no phone rings). I'll send you what was saved.`
+        : `📞 Calling you now for ${who(e)}. Tell the assistant the diagnosis, medicines (dose, how often, how many days) and when to follow up. I'll send you what was saved and pass it to the patient.`);
+    }
+    return say(chatId, 'Send /patients for the list, or /callback N after a visit.');
+  }
+
+  // Tell the doctor what the visit-notes call saved (the patient side is
+  // handled by watchDebrief).
+  function watchVisitNotes(chatId, e, key) {
+    const until = Date.now() + 30 * 60e3;
+    const tick = async () => {
+      if (Date.now() > until) return;
+      const r = await localCall('GET', `/voice/debriefs/${encodeURIComponent(key)}`);
+      const d = r.ok ? r.data : null;
+      if (d && d.status === 'complete') {
+        e.visitNotes = true; saveHandoffs();
+        const next = d.followup?.status === 'scheduled' ? `\n\n🔁 Check-in with the patient on ${fmtIST(d.followup.dueAt)} (${process.env.FOLLOWUPS_ENABLED === '1' ? 'call and Telegram' : 'Telegram'}).` : '\n\nNo follow-up date was given.';
+        return say(chatId, `✅ Visit notes saved for ${who(e)} and sent to the patient:\n\n${d.instructions}${next}`);
+      }
+      if (d && ['failed', 'needs_review'].includes(d.status)) return say(chatId, `⚠️ Visit notes for ${who(e)} were not saved (${String(d.error || d.status).replace(/_/g, ' ')}). Nothing was sent to the patient. Send /callback ${e.n} to try again.`);
+      setTimeout(tick, 10e3).unref();
+    };
+    setTimeout(tick, 5e3).unref();
+  }
+
+  // N days after the visit (FOLLOWUP_DAY_MINUTES shortens a day for demos):
+  // a text check-in here, alongside the voice follow-up call.
+  function scheduleCheckIn(e) {
+    if (!e || !e.checkIn || e.checkIn.sent || e.checkIn.armed) return;
+    e.checkIn.armed = true;
+    const fire = () => {
+      const cur = sessions.get(e.chatId);
+      // Don't interrupt a conversation in progress; an abandoned one is fair game.
+      if (cur && !cur.stopped && !cur.finished && cur.waiter && Date.now() - (cur.lastSentAt || 0) < CHECKIN_IDLE_MS) { setTimeout(fire, 30e3); return; }
+      e.checkIn.sent = true; saveHandoffs();
+      if (cur && !cur.finished) cur.stop();
+      const s2 = new Session(e.chatId);
+      s2.intakeId = e.intakeId; s2.patientId = e.patientId; s2.language = e.language;
+      sessions.set(e.chatId, s2);
+      s2.checkIn(e).catch((err) => { if (!(err instanceof Stopped)) console.error('[telegram] check-in error', err.message); })
+        .finally(() => { if (sessions.get(e.chatId) === s2) s2.finished = true; });
+    };
+    setTimeout(fire, Math.max(0, Date.parse(e.checkIn.dueAt) - Date.now()));
+  }
+  for (const e of handoffs.values()) {
+    if (e.checkIn && !e.checkIn.sent) { delete e.checkIn.armed; scheduleCheckIn(e); }
+    else if (!e.checkIn && Date.now() - Date.parse(e.confirmedAt) < 2 * 864e5) setTimeout(() => watchDebrief(e.chatId, debriefKey(e), { intakeId: e.intakeId, doctor: e.doctor, startsAt: e.startsAt }), 0);
+  }
 
   // Typed text, or a transcribed voice note. Starts a session when none is running;
   // a first message then answers the greeting's question.
@@ -252,6 +402,7 @@ Send /record to see your full record.`);
         this.kbShown = false;
       }
       const msg = await tg('sendMessage', body);
+      this.lastSentAt = Date.now();
       return msg.message_id;
     }
 
@@ -569,7 +720,7 @@ Send /record to see your full record.`);
           { label: '✅ Looks right, find a doctor', value: 'ok' },
           { label: '✏️ Fix something', value: 'edit' },
         ]);
-        if (v === 'ok') return { summary, unknowns };
+        if (v === 'ok') { this.confirmedUnknowns = unknowns; return { summary, unknowns }; }
         const fixed = await this.ask('Send the corrected summary in one message (for example change left to right).');
         await this.redFlagStop(fixed); // typed by the patient, so screen it
         if (fixed.trim()) summary = fixed.trim();
@@ -581,6 +732,34 @@ Send /record to see your full record.`);
       if (!summary || summary === this.savedSummary) return;
       this.savedSummary = summary;
       await media.saveNote(this.patientId, this.intakeId.replace(/-r\d+$/, ''), `Patient-confirmed summary: ${summary}`, `confirmed-${this.intakeId}-${summary}`);
+      await handoff(this, summary, this.confirmedUnknowns).catch((e) => console.error('[telegram] handoff failed', e.message));
+    }
+
+    // Text check-in after the visit. Saved on the same encounter for the doctor.
+    async checkIn(e) {
+      const doc = e.doctor || 'your doctor';
+      const feel = await this.choose(`👋 Hi${e.patientName ? ' ' + e.patientName : ''}, it's MediMitra checking in after your visit with ${doc}. How are you feeling now?`, [
+        { label: '😊 Better', value: 'better' },
+        { label: '😐 About the same', value: 'same' },
+        { label: '😟 Worse', value: 'worse' },
+      ]);
+      let what = '';
+      if (feel === 'worse') {
+        what = (await this.ask('Sorry to hear that. What has got worse?')).trim();
+        if (await this.redFlagStop(what)) return;
+      }
+      const extra = (await this.ask(`Anything you'd like ${doc} to know, like side effects or questions about your medicines?`, ['Nothing else'])).trim();
+      if (extra && extra !== 'Nothing else' && await this.redFlagStop(extra)) return;
+      const label = { better: 'better', same: 'about the same', worse: 'worse' }[feel];
+      const note = [`Telegram check-in after the visit: patient feels ${label}.`, what && `What got worse: ${what}.`,
+        extra && extra !== 'Nothing else' && `Patient adds: ${extra}`, feel === 'worse' && 'CLINICIAN REVIEW NEEDED.'].filter(Boolean).join(' ');
+      const saved = await media.saveNote(this.patientId, e.intakeId, note, `checkin-${e.intakeId}`);
+      e.checkIn.result = label; saveHandoffs();
+      console.log(`[telegram] check-in ${who(e)} feels=${label} saved=${saved}`);
+      await tellDoctors(`${feel === 'worse' ? '⚠️' : '🔁'} Check-in from ${who(e)}: ${note}`);
+      await this.send(feel === 'worse'
+        ? `Thanks. I've passed this to ${doc} for review. If anything feels severe or sudden, call 108 or 112 or go to the nearest emergency department now.`
+        : `Thanks, I've passed this to ${doc}. Send /start any time if something changes.`);
     }
 
     // C's doctor matching (mock directory) through B's tool bridge. Suggestion only.
@@ -632,6 +811,12 @@ These are from the clinic directory. Pick any open time below.`);
           if (b.ok && b.data.status === 'confirmed') {
             await this.send(`✅ Appointment confirmed\n\nDoctor: ${slot.doctor}\nWhen: ${fmtIST(slot.startsAt)}\nLanguage: ${LANG_NAME[slot.language] || slot.language}\nBooking: ${b.data.bookingId}\n\n${slot.doctor} will get your summary before the visit, so you won't need to repeat yourself. Send /start for a new request.`);
             console.log(`[telegram] booked ${b.data.bookingId} intakeId=${this.intakeId}`);
+            const h = handoffs.get(this.intakeId.replace(/-r\d+$/, ''));
+            if (h) {
+              Object.assign(h, { bookingId: b.data.bookingId, bookingIntakeId: this.intakeId, doctor: slot.doctor, startsAt: slot.startsAt });
+              saveHandoffs();
+              tellDoctors(`📅 ${who(h)} booked ${slot.doctor} for ${fmtIST(slot.startsAt)}. You'll get the usual brief 10 minutes before. After the visit, send /callback ${h.n}.`).catch(() => {});
+            }
             watchDoctorQuestions(this, b.data.bookingId, { doctor: slot.doctor, startsAt: slot.startsAt });
             watchDebrief(this.chatId, b.data.bookingId, { doctor: slot.doctor, startsAt: slot.startsAt });
             return;
@@ -669,9 +854,8 @@ These are from the clinic directory. Pick any open time below.`);
         this.details = await this.draftDetails();
         result = await this.callIntake();
         if (result) {
-          // B briefs the doctor after every non-emergency call that booked
-          // nothing; ask the patient whatever the doctor asks on that call.
-          if (!result.possibleEmergency && !result.booking) watchDoctorQuestions(this, 'intake-' + this.intakeId);
+          // The doctor is briefed once the patient confirms the summary
+          // (handoff), which also watches for the doctor's questions.
           const next = await this.afterCall(result);
           if (!next) return; // emergency stop, booked during the call, or done
           confirmed = next;
@@ -733,9 +917,9 @@ These are from the clinic directory. Pick any open time below.`);
           { label: '🚑 I need emergency help', value: 'emergency' },
           { label: '👋 That\'s all for now', value: 'done' },
         ]);
-        if (v === 'book') return { summary: r.summary, unknowns: r.unknowns || [] };
+        if (v === 'book') { this.confirmedUnknowns = r.unknowns || []; return { summary: r.summary, unknowns: r.unknowns || [] }; }
         if (v === 'emergency') { if (await this.redFlagStop('', true)) return null; }
-        if (v === 'done') { await this.saveConfirmed(r.summary); await this.send('Thanks. Your summary is saved for the clinic. Send /start whenever you want to book.'); return null; }
+        if (v === 'done') { this.confirmedUnknowns = r.unknowns || []; await this.saveConfirmed(r.summary); await this.send('Thanks. Your summary is saved for the clinic. Send /start whenever you want to book.'); return null; }
         if (v === 'fix') {
           const fixed = await this.ask('Send the corrected summary in one message (for example change left to right).');
           await this.redFlagStop(fixed); // typed by the patient, so screen it
@@ -800,7 +984,7 @@ These are from the clinic directory. Pick any open time below.`);
   // after the start, or from the dashboard). Once the doctor has confirmed the
   // read-back, send the patient the same written instructions the follow-up
   // call will go over. Unconfirmed or failed debriefs are never sent.
-  function watchDebrief(chatId, bookingId, { doctor, startsAt } = {}) {
+  function watchDebrief(chatId, bookingId, { doctor, startsAt, intakeId } = {}) {
     if (!bookingId) return;
     const visit = Date.parse(startsAt);
     const from = Number.isFinite(visit) ? visit : Date.now();
@@ -816,8 +1000,11 @@ These are from the clinic directory. Pick any open time below.`);
         if (data && ['failed', 'needs_review'].includes(data.status)) return;
         if (data && data.status === 'complete' && data.instructions) {
           const who = doctor || data.doctor || 'Your doctor';
-          const next = process.env.FOLLOWUPS_ENABLED === '1' && process.env.VOICE_MODE === 'live' && data.followup?.status === 'scheduled'
-            ? `\n\n📞 We'll call you on ${fmtIST(data.followup.dueAt)} to see how you're doing.` : '';
+          const h = intakeId ? handoffs.get(intakeId) : [...handoffs.values()].find((e) => e.bookingId === bookingId);
+          const scheduled = data.followup?.status === 'scheduled';
+          if (h && scheduled && !h.checkIn) { h.checkIn = { dueAt: data.followup.dueAt }; h.visitNotes = true; saveHandoffs(); scheduleCheckIn(h); }
+          const next = scheduled
+            ? `\n\n${process.env.FOLLOWUPS_ENABLED === '1' ? '📞 We\'ll call you' : '💬 We\'ll check in here'} on ${fmtIST(data.followup.dueAt)} to see how you're doing.` : '';
           if (alreadySent(chatId, data.instructions)) {
             if (next) await tg('sendMessage', { chat_id: chatId, text: `${next.trim()} We'll go over ${who}'s instructions above.` });
           } else {

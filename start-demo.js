@@ -8,7 +8,10 @@ const fs = require('node:fs');
 const voicePath = path.join(__dirname, 'voice/.env');
 const config = fs.existsSync(voicePath) ? require('node:util').parseEnv(fs.readFileSync(voicePath,'utf8')) : {};
 const mode = (process.env.VOICE_MODE || config.VOICE_MODE) === 'live' ? 'live' : 'mock';
-const followups = process.env.FOLLOWUPS_ENABLED || config.FOLLOWUPS_ENABLED || '0';
+// Patient check-ins after the visit are on by default. Live calls also need
+// the Follow-up agent, so without it only the Telegram text check-in runs.
+const followupAgent = process.env.BOLNA_FOLLOWUP_AGENT_ID || config.BOLNA_FOLLOWUP_AGENT_ID;
+const followups = process.env.FOLLOWUPS_ENABLED || config.FOLLOWUPS_ENABLED || (mode==='mock' || followupAgent ? '1' : '0');
 if (mode==='live' && !(process.env.BOLNA_DEBRIEF_AGENT_ID || config.BOLNA_DEBRIEF_AGENT_ID))
   console.warn('[doctor] Post-visit calls unavailable. Set BOLNA_DEBRIEF_AGENT_ID in voice/.env.');
 const shared = {

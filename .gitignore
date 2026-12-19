@@ -5,3 +5,11 @@ node_modules/
 *.log
 .DS_Store
 web/uploads/
+
+# Local demo state (patient data, synthetic only)
+.handoffs*.json
+.debriefs*.json
+.briefings*.json
+.visits*.json
+*.sqlite
+*.sqlite-*

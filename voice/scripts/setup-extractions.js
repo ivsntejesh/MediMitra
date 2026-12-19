@@ -57,7 +57,7 @@ const plan = [
     dispositions: [
       // Read by voice/debrief.js. Only a confirmed read-back reaches the patient.
       { name: 'instructions', is_subjective: true, subjective_type: 'text',
-        question: "In English, write the doctor's final instructions for the patient exactly as confirmed in the read-back, grouped as: Medicines (exact name, dose, how often, how many days, before or after food); Tests; Diet and activity; Avoid; Warning signs; Next follow-up. Include corrections the doctor made. Leave out anything the doctor said not to share with the patient. Use only the doctor's words: never add, interpret or complete an instruction. Answer 'none' if the doctor gave no instructions." },
+        question: "In English, write the doctor's final instructions for the patient exactly as confirmed in the read-back, grouped as: Diagnosis (as the doctor stated it); Medicines (exact name, dose, how often, how many days, before or after food); Tests; Diet and activity; Avoid; Warning signs; Next follow-up. Include corrections the doctor made. Leave out anything the doctor said not to share with the patient. Use only the doctor's words: never add, interpret or complete an instruction. Answer 'none' if the doctor gave no instructions." },
       { name: 'doctor confirmed', is_objective: true,
         question: 'Did the doctor confirm the read-back of the instructions as correct?',
         objective_options: yesNo('The agent read the instructions back and the doctor confirmed they are correct (after any corrections).',

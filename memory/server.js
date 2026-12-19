@@ -194,6 +194,12 @@ export function createMemoryServer({path,credentials,telegramSecret,telegramBind
         try { return reply(200,{bookings:bookings.list(actor,input?.patientId).map(b=>doctorVisit(actor,b))}) }
         catch(e) { if(e.status && e.code) throw new MemoryError(e.status,e.code); throw e }
       }
+      if(req.method==='POST' && url.pathname==='/v1/recent-intakes') {
+        const input=await body()
+        const result=store.recentIntakes(actor,{hours:input?.hours??72,limit:input?.limit??30})
+        for(const i of result.intakes) i.language=followups.languageFor(i.patientId)||null
+        return reply(200,result)
+      }
       if(req.method==='POST' && url.pathname==='/v1/doctor-context') {
         if(actor.role!=='doctor') return reply(403,{error:'doctor_required'})
         return reply(200,await invoke(actor,'get_patient_context',await body()))
