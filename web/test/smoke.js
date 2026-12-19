@@ -10,7 +10,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function start(env) {
   const p = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
-    env: { ...process.env, WEB_SKIP_DOTENV: '1', TELEGRAM_BOT_TOKEN: '', SARVAM_API_KEY: '', ...env }, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, MEDIMITRA_NO_DOTENV: '1', TELEGRAM_BOT_TOKEN: '', SARVAM_API_KEY: '', ...env }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   p.stdout.on('data', (d) => process.env.VERBOSE && process.stdout.write(d));
   p.stderr.on('data', (d) => process.env.VERBOSE && process.stderr.write(d));

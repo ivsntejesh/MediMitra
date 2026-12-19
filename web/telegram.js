@@ -26,7 +26,7 @@ function start({ port, aiEnabled }) {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   if (!token) return null;
   const local = `http://127.0.0.1:${port}`;
-  const tg = (method, body) => telegram(token, method, body);
+  const tg = (method, body, timeoutMs) => telegram(token, method, body, timeoutMs);
   const sessions = new Map(); // chatId -> Session
   let offset = 0;
   let running = true;

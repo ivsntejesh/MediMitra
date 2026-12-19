@@ -39,7 +39,7 @@ try {
   const voicePort=await freePort(),clinicPort=await freePort(),webPort=await freePort()
   const voice='http://127.0.0.1:'+voicePort,clinic='http://127.0.0.1:'+clinicPort,web='http://127.0.0.1:'+webPort
   const env={...process.env,MEMORY_URL:mem,MEMORY_PATIENT_ID:'demo-patient',VOICE_URL:voice,CLINIC_URL:clinic,
-    WEB_SKIP_DOTENV:'1',TELEGRAM_BOT_TOKEN:'',SARVAM_API_KEY:'',FIXTURES:'none',VOICE_MODE:'mock',CAL_API_KEY:'',CAL_CALLBACK_EVENT_ID:'',
+    MEDIMITRA_NO_DOTENV:'1',TELEGRAM_BOT_TOKEN:'',SARVAM_API_KEY:'',FIXTURES:'none',VOICE_MODE:'mock',CAL_API_KEY:'',CAL_CALLBACK_EVENT_ID:'',
     VOICE_CALLBACK_SECRET:'test-callback',VOICE_TOOLS_SECRET:'test-tools',ALLOW_DEMO_PATIENT_FALLBACK:'1',CALENDAR_MODE:'seed'}
   for(const [folder,extra] of [['voice',{PORT:String(voicePort),MEMORY_TOKEN:'demo-voice-token'}],
     ['clinic',{CLINIC_PORT:String(clinicPort),MEMORY_TOKEN:'demo-intake-token'}],
