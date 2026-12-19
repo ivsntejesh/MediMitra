@@ -1,0 +1,112 @@
+'use strict';
+// Thin client for Bolna's REST API (https://www.bolna.ai/docs/api-reference).
+// POST /call places an outbound call; GET /executions/{id} reports on it.
+// Extraction results only appear once the execution reaches `completed`
+// (`call-disconnected` comes first and is not final).
+
+const FAILED_STATUSES = new Set(['no-answer', 'busy', 'failed', 'canceled', 'stopped', 'error', 'balance-low']);
+const AGENT_LANGUAGES = new Set(['en', 'hi', 'ta', 'te', 'kn']);
+const E164 = /^\+[1-9]\d{6,14}$/;
+
+function bolnaClient({ apiKey, baseUrl = 'https://api.bolna.ai', fetcher = globalThis.fetch, timeoutMs = 10000 }) {
+  if (!apiKey) throw new Error('BOLNA_API_KEY is required');
+  async function request(method, path, body) {
+    let response;
+    try {
+      response = await fetcher(baseUrl + path, {
+        method, redirect: 'error', signal: AbortSignal.timeout(timeoutMs),
+        headers: { Authorization: 'Bearer ' + apiKey, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+    } catch (cause) {
+      // No response: Bolna may or may not have acted on the request.
+      const err = new Error('bolna_unreachable');
+      err.uncertain = true;
+      err.cause = cause;
+      throw err;
+    }
+    let data = null;
+    try { data = await response.json(); } catch {}
+    if (!response.ok) {
+      const err = new Error('bolna_http_' + response.status);
+      err.status = response.status;
+      err.detail = typeof data?.message === 'string' ? data.message : undefined;
+      throw err;
+    }
+    return data;
+  }
+  return {
+    // Returns Bolna's execution_id. `language` opens the call in the patient's
+    // chosen language (agent_data.language); if Bolna rejects that override the
+    // call is retried once without it, so it opens in the agent's default.
+    async placeCall({ agentId, to, from, userData, language }) {
+      const body = { agent_id: agentId, recipient_phone_number: to, user_data: userData };
+      if (from) body.from_phone_number = from;
+      if (AGENT_LANGUAGES.has(language)) body.agent_data = { language };
+      let data;
+      try {
+        data = await request('POST', '/call', body);
+      } catch (err) {
+        if (err.status !== 400 || !body.agent_data) throw err;
+        delete body.agent_data; // A 400 means nothing was queued, so retrying is safe.
+        data = await request('POST', '/call', body);
+      }
+      if (typeof data?.execution_id !== 'string' || !data.execution_id) {
+        const err = new Error('bolna_no_execution_id');
+        err.uncertain = true;
+        throw err;
+      }
+      return data.execution_id;
+    },
+    getExecution: (executionId) => request('GET', '/executions/' + encodeURIComponent(executionId)),
+  };
+}
+
+// Flattens extracted_data ({category: {extraction: result}}) into
+// {normalized_extraction_name: value}, skipping unanswered extractions.
+function extractions(extracted) {
+  const out = {};
+  if (!extracted || typeof extracted !== 'object') return out;
+  for (const category of Object.values(extracted)) {
+    if (!category || typeof category !== 'object') continue;
+    for (const [name, result] of Object.entries(category)) {
+      if (!result || typeof result !== 'object' || result.status === 'skipped') continue;
+      const value = result.objective ?? result.subjective;
+      if (value == null) continue;
+      const key = name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+      if (!(key in out)) out[key] = value;
+    }
+  }
+  return out;
+}
+
+const text = (v) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 1000) : '');
+const NONE = /^(none|nothing|nil|n\/?a|no|-|\[\])?$/i;
+function list(v) {
+  const items = Array.isArray(v) ? v : typeof v === 'string' ? v.split(/[,;\n]/) : [];
+  return items.map((s) => String(s).trim().replace(/^[-*•]\s*/, '').slice(0, 200))
+    .filter((s) => s && !NONE.test(s)).slice(0, 10);
+}
+const yes = (v) => v === true || (typeof v === 'string' && /^(yes|true|y)$/i.test(v.trim()));
+
+// Maps an execution to the intake contract. Never fills in answers that the
+// call did not produce: no summary means the intake failed.
+function interpretIntake(execution) {
+  const status = execution?.status;
+  if (FAILED_STATUSES.has(status)) return { state: 'failed', error: execution.termination_reason || status };
+  if (status !== 'completed') return { state: 'pending' };
+  if (execution.answered_by_voice_mail || execution.termination_reason === 'voicemail_reached') {
+    return { state: 'failed', error: 'voicemail' };
+  }
+  const fields = extractions(execution.extracted_data);
+  const summary = text(fields.summary) || text(execution.summary);
+  if (!summary) return { state: 'failed', error: 'no_summary' };
+  return {
+    state: 'complete', summary,
+    unknowns: list(fields.unknowns),
+    corrections: list(fields.corrections),
+    possibleEmergency: yes(fields.possible_emergency),
+  };
+}
+
+module.exports = { bolnaClient, interpretIntake, extractions, E164, AGENT_LANGUAGES };
