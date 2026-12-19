@@ -20,7 +20,7 @@ const actionsEl = $('actions');
 const inputEl = $('input');
 const sendEl = $('send');
 
-const state = { intakeId: newIntakeId(), concern: '', details: '', language: 'en', turns: [], ai: false };
+const state = { intakeId: newIntakeId(), patientId: webPatientId(), concern: '', details: '', language: 'en', turns: [], ai: false };
 window.medimitra = state; // handy in devtools during the demo
 
 // ---------- rendering helpers ----------
@@ -136,6 +136,18 @@ function fmtIST(iso) {
   return s + ' IST';
 }
 
+// One synthetic patient per browser, kept across sessions so shared memory
+// links this browser's visits without mixing it with other patients.
+function webPatientId() {
+  try {
+    let id = localStorage.getItem('medimitra.patientId');
+    if (!id) { id = 'web-' + newIntakeId().slice(2); localStorage.setItem('medimitra.patientId', id); }
+    return id;
+  } catch (_) {
+    return 'web-' + newIntakeId().slice(2);
+  }
+}
+
 function newIntakeId() {
   const rnd = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now();
   return 'i-' + rnd.replace(/-/g, '').slice(0, 10);
@@ -231,6 +243,13 @@ async function followUps(stage, max, scripted) {
   return false;
 }
 
+// Full chat so far, sent to B so the call continues from the chat.
+function transcript() {
+  const out = [{ role: 'patient', text: state.concern }];
+  for (const t of state.turns) out.push({ role: 'assistant', text: t.q }, { role: 'patient', text: t.a });
+  return out.slice(-24).map((m) => ({ role: m.role, text: String(m.text).slice(0, 200) }));
+}
+
 function answersSoFar() {
   return state.turns.map((t) => t.a.trim().replace(/[.\s]+$/, '')).filter(Boolean).join('. ');
 }
@@ -252,7 +271,7 @@ async function redFlagStop(text, force) {
 
 // Voice intake via B. Returns {summary, unknowns} or null to fall back to text.
 async function callIntake() {
-  const body = { intakeId: state.intakeId, concern: state.concern, details: state.details, language: state.language, consent: true };
+  const body = { intakeId: state.intakeId, concern: state.concern, details: state.details, language: state.language, consent: true, channel: 'web', patientId: state.patientId, transcript: transcript() };
   for (;;) {
     setStatus('Starting your call…');
     const start = await api('POST', '/voice/intakes', body);
@@ -313,7 +332,7 @@ async function textIntake() {
 
   const details = await draftDetails();
   state.details = details;
-  const body = { intakeId: state.intakeId, concern: state.concern, details, language: state.language, consent: false };
+  const body = { intakeId: state.intakeId, concern: state.concern, details, language: state.language, consent: false, channel: 'web', patientId: state.patientId, transcript: transcript() };
 
   for (;;) {
     const start = await api('POST', '/voice/intakes', body);
@@ -404,6 +423,7 @@ async function bookSlot(confirmed) {
 async function confirmBooking(slot, confirmed) {
   const body = {
     intakeId: state.intakeId, slotId: slot.slotId, language: slot.language || state.language,
+    patientId: state.patientId,
     summary: confirmed.summary, unknowns: confirmed.unknowns,
   };
   for (;;) {

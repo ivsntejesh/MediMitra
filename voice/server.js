@@ -5,6 +5,8 @@ const digest = value=>createHash('sha256').update(value).digest('hex');
 const sameSecret = (a,b)=>typeof a==='string' && typeof b==='string' && timingSafeEqual(Buffer.from(digest(a)),Buffer.from(digest(b)));
 const app = express();
 app.use(express.json({ limit: '16kb' }));
+require('./matching-tools.js')(app);
+require('./book-matched.js')(app,id=>intakes.get(id)?.patientId);
 const memory = process.env.MEMORY_URL ? import('../memory/client.js').then(({memoryClient})=>memoryClient()) : Promise.resolve(null);
 const intakes = new Map();
 const briefings = new Map();
@@ -13,14 +15,16 @@ const validId = x => typeof x === 'string' && /^[\w-]{1,100}$/.test(x);
 const validText = x => typeof x === 'string' && x.trim().length > 0 && x.length <= 1000;
 app.get('/health', (_, res) => res.json({ ok: true }));
 app.post('/intakes', async (req, res) => {
-  const { intakeId, concern, details, language, consent } = req.body || {};
+  const { intakeId, concern, details, language, consent, patientId } = req.body || {};
   if (!validId(intakeId) || !validText(concern) || !validText(language) || typeof consent !== 'boolean' || (details != null && typeof details !== 'string')) {
     return res.status(400).json({ error: 'invalid_input' });
   }
   const existing = intakes.get(intakeId);
+  if(existing && existing.patientId!==patientId) return res.status(409).json({error:'intake_patient_mismatch'});
   if (consent && existing) return res.status(202).json(existing);
   try {
-    const shared=await memory;
+    const base=await memory;
+    const shared=base && patientId ? base.forPatient(patientId) : base;
     if(shared) {
       // Retrieve context before starting the call and persist the submitted report.
       const context=await shared.context();
@@ -30,11 +34,11 @@ app.post('/intakes', async (req, res) => {
     }
   } catch { return res.status(503).json({error:'memory_unavailable'}); }
   if (!consent) {
-    const record = { intakeId, status: 'complete', mode: 'text', summary: (details?.trim() || concern).trim(), unknowns: [], concern, language };
+    const record = { intakeId, patientId, status: 'complete', mode: 'text', summary: (details?.trim() || concern).trim(), unknowns: [], concern, language };
     intakes.set(intakeId, record);
     return res.status(202).json(record);
   }
-  const record = { intakeId, status: 'pending', mode: 'mock', concern, language };
+  const record = { intakeId, patientId, status: 'pending', mode: 'mock', concern, language };
   intakes.set(intakeId, record);
   console.log('[voice] intake', intakeId, 'mock');
   setTimeout(() => {
@@ -57,7 +61,8 @@ app.post('/callbacks/completed',async(req,res)=>{
   if(!validId(intakeId)||!validId(callId)||!validText(summary)||!intakes.has(intakeId))
     return res.status(400).json({error:'invalid_callback'});
   try {
-    const shared=await memory;
+    const base=await memory;
+    const shared=base && intakes.get(intakeId)?.patientId ? base.forPatient(intakes.get(intakeId).patientId) : base;
     if(!shared) return res.status(503).json({error:'memory_unavailable'});
     await shared.update(intakeId,summary,'call-'+digest(callId));
     const record=intakes.get(intakeId);
@@ -84,7 +89,8 @@ const { scheduledCalls } = require('./scheduled-calls');
 const callbacks = scheduledCalls({
   contextFor: async intakeId => {
     const record = intakeId ? intakes.get(intakeId) : null;
-    const shared = await memory.catch(() => null);
+    const base = await memory.catch(() => null);
+    const shared = base && record?.patientId ? base.forPatient(record.patientId) : base;
     const ctx = shared ? await shared.context().catch(() => null) : null;
     const history = (ctx?.entries || []).map(e => e.source + ': ' + e.text).join('\n');
     return { summary: record?.summary, concern: record?.concern, language: record?.language, history };

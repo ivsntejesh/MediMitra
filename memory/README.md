@@ -20,8 +20,9 @@ node start-demo.js
 Open http://127.0.0.1:3000 for the patient and
 http://127.0.0.1:3002/doctor for the doctor. Complete a synthetic intake and
 booking. On the doctor card, enter `demo-doctor-token` to read shared history
-or save a note. Subsequent intakes retrieve the same memory. The demo uses
-one synthetic patient, `demo-patient`, across sessions. The database lives in
+or save a note. Subsequent intakes retrieve the same memory. The demo defaults to
+`demo-patient` and also accepts synthetic web and Telegram patient IDs from A.
+These channel IDs are not verified or linked across channels. The database lives in
 `memory/memory.sqlite` and survives restarts. Stop the services before deleting
 the database and its WAL/SHM files to reset it. Set `MEMORY_PORT` to change port
 3003. Node may print an experimental SQLite warning.
@@ -86,7 +87,8 @@ process.
 
 Run `npm start --prefix memory` with that environment. The service binds to
 loopback. Set `MEMORY_DB` to an appropriate database path. The integrated
-launcher deliberately uses synthetic credentials and a single patient.
+launcher uses synthetic credentials. Demo credentials permit synthetic channel IDs
+for local testing only.
 
 ## Voice integration
 
@@ -118,8 +120,8 @@ checks cross-channel persistence. Tests need loopback socket access.
 ## Before real patient use
 
 This is a synthetic prototype. SQLite data is not encrypted by the app.
-The demo's fixed patient mapping is unsuitable for real multi-patient
-traffic. Implement verified per-patient identity resolution, consent and
+The demo's synthetic channel IDs and fixed fallback are unsuitable for real
+multi-patient traffic. Implement verified per-patient identity resolution, consent and
 revocation, individual clinician authentication and authorization, encrypted
 storage and backups, access auditing, retention and deletion, and secure
 HTTPS deployment. Replace the process-local call/booking correlation with

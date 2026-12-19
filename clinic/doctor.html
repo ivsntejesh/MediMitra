@@ -11,12 +11,29 @@ details{margin-top:20px;color:#546d68}details p{margin-top:8px;color:#163c39}sum
 button{padding:12px 18px;border:0;border-radius:7px;background:#11675c;color:white;font-weight:bold;cursor:pointer}button:disabled{opacity:.6;cursor:wait}
 </style>
 <header>MEDIMITRA · SYNTHETIC CLINIC DEMO</header><h1>Doctor handoff</h1>
+<section>
+<h2>Matched appointments</h2>
+<p>Enter your doctor credential to load the synthetic patient’s confirmed appointments.</p>
+<form id="matched-form"><input id="matched-patient" value="demo-patient" aria-label="Synthetic patient ID" required><input id="matched-token" type="password" required autocomplete="off" placeholder="Doctor access token"><button>Load appointments</button></form>
+<p id="matched-results" role="status"></p>
+</section>
 <div id="status" role="status"></div><main></main>
 <script>
 const main=document.querySelector('main'),info=document.querySelector('#status')
 const languages={en:'English',kn:'Kannada',hi:'Hindi'}
 const states={scheduled:'Scheduled',sending:'Sending',queued:'Queued with voice provider',simulated:'Simulated call',failed:'Voice service unavailable'}
 const date=value=>new Date(value).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'})+' IST'
+document.querySelector('#matched-form').onsubmit=async e=>{
+ e.preventDefault()
+ const token=document.querySelector('#matched-token').value, output=document.querySelector('#matched-results')
+ try {
+ const r=await fetch('matched-bookings/list',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({patientId:document.querySelector('#matched-patient').value})})
+ if(!r.ok)throw Error()
+ const {bookings}=await r.json()
+ output.textContent=bookings.map(b=>b.doctorName+' · '+date(b.startsAt)+' · '+b.bookingId).join('\n')||'No matched appointments.'
+ output.style.whiteSpace='pre-wrap'
+ } catch {output.textContent='Appointments unavailable or access denied.'}
+}
 let previous='',pending=false
 async function refresh(){
  if(pending)return
@@ -64,7 +81,7 @@ async function refresh(){
  if(!credential.reportValidity())return
  history.disabled=true
  try {
- const r=await fetch('doctor-context',{method:'POST',headers:{Authorization:'Bearer '+credential.value}})
+ const r=await fetch('bookings/'+b.bookingId+'/context',{method:'POST',headers:{Authorization:'Bearer '+credential.value}})
  if(!r.ok)throw Error()
  const data=await r.json()
  historyText.textContent=data.entries.map(e=>e.source+': '+e.text).join('\n')||'No saved history.'
