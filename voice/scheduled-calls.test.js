@@ -63,3 +63,46 @@ test('emergency lists 108, 112 and an optional partner, never a booking', () => 
   const withPartner = emergencyContacts({ EMERGENCY_PARTNER_NAME: 'City Ambulance', EMERGENCY_PARTNER_NUMBER: '+911234567890' });
   assert.equal(withPartner.contacts[2].href, 'tel:+911234567890');
 });
+
+test('after dialling, the Bolna execution result lands on the scheduled call', async () => {
+  const { interpretIntake } = require('./bolna');
+  const bookings = [{ uid: 'u4', status: 'accepted', start: '2030-01-01T10:00:00Z',
+    attendees: [{ phoneNumber: '+919900000004' }], metadata: { intakeId: 'in4' } }];
+  const timers = [], saved = [];
+  let execution = { status: 'in-progress' };
+  const bolna = { placeCall: async () => 'ex4', getExecution: async () => execution };
+  const sc = scheduledCalls({
+    env: { CAL_API_KEY: 'k', CAL_CALLBACK_EVENT_ID: '7', VOICE_MODE: 'live' },
+    fetcher: fakeCal(bookings, []), now: () => T0, log: () => {}, bolna, interpret: interpretIntake,
+    schedule: fn => { timers.push(fn); }, onResult: async (rec, r) => saved.push(r.summary),
+    bookingFor: id => (id === 'in4' ? { doctor: 'Dr A', startsAt: '2030-01-02T05:00:00Z' } : null),
+  });
+  await sc.poll();
+  await timers.shift()(); // dial
+  assert.equal(sc.calls.get('u4').state, 'queued');
+  await timers.shift()(); // still in progress
+  assert.equal(sc.calls.get('u4').state, 'queued');
+  execution = { status: 'completed', extracted_data: { intake: {
+    summary: { objective: 'Left knee pain since Saturday.' }, unknowns: { objective: 'Medicines' },
+    possible_emergency: { objective: 'no' } } } };
+  await timers.shift()();
+  const routes = {}; sc.routes({ get: (p, h) => { routes[p] = h; }, post: () => {} });
+  let body; routes['/scheduled-calls']({}, { json: b => { body = b; } });
+  const call = body.calls[0];
+  assert.equal(call.state, 'completed');
+  assert.equal(call.summary, 'Left knee pain since Saturday.');
+  assert.deepEqual(call.unknowns, ['Medicines']);
+  assert.equal(call.possibleEmergency, false);
+  assert.equal(call.booking.doctor, 'Dr A');
+  assert.deepEqual(saved, ['Left knee pain since Saturday.']);
+});
+
+test('mock mode completes with a simulated summary', async () => {
+  const bookings = [{ uid: 'u5', status: 'accepted', start: '2030-01-01T10:00:00Z', attendees: [{ phoneNumber: '+919900000005' }] }];
+  const timers = [];
+  const sc = scheduledCalls({ env: { CAL_API_KEY: 'k', CAL_CALLBACK_EVENT_ID: '7' }, fetcher: fakeCal(bookings, []),
+    now: () => T0, log: () => {}, schedule: fn => { timers.push(fn); }, contextFor: async () => ({ summary: 'Knee pain' }) });
+  await sc.poll(); await timers[0]();
+  assert.equal(sc.calls.get('u5').state, 'completed');
+  assert.match(sc.calls.get('u5').summary, /^Simulated call\. Knee pain/);
+});
