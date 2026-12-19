@@ -103,6 +103,11 @@ function loadDotEnv(file) {
   if (!fs.existsSync(file)) return;
   for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
     const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/i);
-    if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2].replace(/^['"]|['"]$/g, '');
+    if (!m) continue;
+    const value = m[2].replace(/^['"]|['"]$/g, '');
+    // Secrets in web/.env win over machine-wide env vars (e.g. an old Windows
+    // SARVAM_API_KEY); other settings keep env-first so start-demo.js can set them.
+    const secret = /^(SARVAM_|TELEGRAM_)/.test(m[1]) && value !== '';
+    if (secret || process.env[m[1]] === undefined) process.env[m[1]] = value;
   }
 }
