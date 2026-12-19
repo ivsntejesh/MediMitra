@@ -42,6 +42,29 @@ module.exports = function voiceFixture() {
     res.status(202).json({ intakeId, status: 'pending', mode: 'mock' });
   });
 
+  // Stand-ins for PR 4's Cal.com callbacks and emergency contacts.
+  const scheduled = [];
+  r.get('/scheduled-calls/slots', (req, res) => {
+    const base = Math.ceil(Date.now() / 1800e3) * 1800e3 + 3600e3;
+    res.json({ slots: [0, 1, 2, 5].map((h) => new Date(base + h * 3600e3).toISOString()) });
+  });
+  r.post('/scheduled-calls', (req, res) => {
+    const { intakeId, start, phone } = req.body || {};
+    req.intakeId = intakeId;
+    if (!Number.isFinite(Date.parse(start)) || !/^\+[1-9]\d{7,14}$/.test(phone || '')) return res.status(400).json({ error: 'invalid_input' });
+    const rec = { uid: 'cal-' + (scheduled.length + 1), startsAt: new Date(start).toISOString(), state: 'simulated', intakeId,
+      phone: phone.slice(0, 3) + '****' + phone.slice(-3) };
+    scheduled.push(rec);
+    res.status(201).json(rec);
+  });
+  r.get('/emergency', (req, res) => res.json({
+    message: 'This could be an emergency. Call an ambulance now. MediMitra cannot dispatch one for you.',
+    contacts: [
+      { id: 'ambulance', label: 'Ambulance (108)', tel: '108', href: 'tel:108' },
+      { id: 'emergency', label: 'Emergency (112)', tel: '112', href: 'tel:112' },
+    ],
+  }));
+
   r.get('/intakes/:id', (req, res) => {
     const rec = intakes.get(req.params.id);
     if (!rec) return res.status(404).json({ error: 'not_found' });

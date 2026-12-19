@@ -57,6 +57,12 @@ function start({ port, aiEnabled }) {
     if (u.message && u.message.chat && u.message.chat.type === 'private') {
       const chatId = u.message.chat.id;
       const text = (u.message.text || '').trim();
+      const c = u.message.contact;
+      if (c && sessions.has(chatId)) {
+        // Only accept the patient's own number from the share button.
+        if (u.message.from && c.user_id === u.message.from.id) sessions.get(chatId).onPhone(c.phone_number);
+        return;
+      }
       if (!text) return;
       if (text === '/start' || text === '/restart' || text === '/new' || !sessions.has(chatId)) {
         const old = sessions.get(chatId);
@@ -152,9 +158,30 @@ function start({ port, aiEnabled }) {
       });
     }
 
+    // Phone number: share-contact button or typed. Kept out of the transcript.
+    askPhone(question) {
+      this.check();
+      return new Promise(async (resolve, reject) => {
+        const promptId = String(++this.promptSeq);
+        this.waiter = { kind: 'phone', resolve, reject, promptId, options: [] };
+        try {
+          await tg('sendMessage', {
+            chat_id: this.chatId, text: question,
+            reply_markup: { keyboard: [[{ text: '📱 Share my number', request_contact: true }]], one_time_keyboard: true, resize_keyboard: true },
+          });
+        } catch (e) { reject(e); }
+      });
+    }
+
+    onPhone(number) {
+      const w = this.waiter;
+      if (w && w.kind === 'phone') this.settle(w, number);
+    }
+
     onText(text) {
       const w = this.waiter;
       if (!w) return;
+      if (w.kind === 'phone') { this.settle(w, text); return; }
       if (w.kind !== 'text') {
         this.send('Please tap one of the buttons above.').catch(() => {});
         return;
@@ -208,9 +235,59 @@ function start({ port, aiEnabled }) {
 
     async redFlagStop(text, force) {
       if (!force && !RED_FLAGS.test(text)) return false;
-      await this.send('⚠️ This could be an emergency. Please call 112 or go to the nearest emergency department now. I have stopped booking so you are not delayed.');
+      const r = await this.api('GET', '/voice/emergency');
+      const contacts = (r.ok && Array.isArray(r.data.contacts) ? r.data.contacts : null)
+        || [{ label: 'Ambulance (108)', tel: '108' }, { label: 'Emergency (112)', tel: '112' }];
+      const lines = contacts.slice(0, 4).map((c) => `📞 ${c.label}: ${c.tel}`).join('\n');
+      await this.send(`⚠️ This could be an emergency. Call an ambulance or go to the nearest emergency department now. I have stopped booking so you are not delayed.\n\n${lines}`);
       this.stopped = true;
       return true;
+    }
+
+    // "Call me later": Cal.com callback slot via B; B's agent calls then with this chat's context.
+    async scheduleLater() {
+      this.typing();
+      const r = await this.api('GET', '/voice/scheduled-calls/slots');
+      const slots = r.ok && Array.isArray(r.data.slots) ? r.data.slots.slice(0, 6) : [];
+      if (!slots.length) {
+        const l = await this.api('GET', `/voice/scheduled-calls/link?intakeId=${encodeURIComponent(this.intakeId)}`);
+        const why = l.ok && /^https:\/\//.test(l.data.url || '')
+          ? `Pick a call time here: ${l.data.url}\n\nOr carry on now:`
+          : (r.ok ? 'There are no call times open right now.' : 'Scheduling a call isn\'t available right now.');
+        const v = await this.choose(why, [
+          { label: '📞 Call me now', value: 'call' },
+          { label: '💬 Continue in chat', value: 'chat' },
+        ]);
+        return { redirect: v };
+      }
+      const start = await this.choose('When should we call you?', slots.map((iso) => ({ label: fmtIST(iso), value: iso })));
+      let phone = null;
+      let raw = await this.askPhone('What number should we call? Tap "Share my number", or type it with the country code (for example +91 98xxxxxxxx).');
+      while (!(phone = normalisePhone(raw))) {
+        raw = await this.askPhone('That doesn\'t look like a phone number. Please try again, for example +91 98xxxxxxxx.');
+      }
+      await tg('sendMessage', { chat_id: this.chatId, text: 'Thanks.', reply_markup: { remove_keyboard: true } }).catch(() => {});
+
+      this.details = await this.draftDetails();
+      const intake = await this.api('POST', '/voice/intakes', this.intakeBody(false));
+      for (;;) {
+        const b = await this.api('POST', '/voice/scheduled-calls', { intakeId: this.intakeId, start, phone });
+        if (b.ok) {
+          await this.send(`📅 Call booked for ${fmtIST(b.data.startsAt || start)} to ${b.data.phone || maskPhone(phone)}. Our assistant will call with what you've told me here.`);
+          break;
+        }
+        const v = await this.choose(`I couldn't book that call time (${b.data.error || b.status || 'network'}).`, [
+          { label: 'Try again', value: 'retry' },
+          { label: '💬 Continue in chat', value: 'chat' },
+        ]);
+        if (v === 'chat') return { redirect: 'chat' };
+      }
+      await this.send('While you wait for the call, let\'s book you a doctor.');
+      if (intake.ok) {
+        const done = await this.pollIntake('text');
+        if (done.result) return { result: done.result };
+      }
+      return { result: { summary: this.details || `${this.concern}.`, unknowns: [] } };
     }
 
     async followUps(stage, max, scripted) {
@@ -374,11 +451,17 @@ function start({ port, aiEnabled }) {
       this.details = this.answersSoFar();
 
       this.language = await this.choose('Which language would you like to speak in?', LANGS.map((l) => ({ label: l.label, value: l.code })));
-      const how = await this.choose('Thanks. A short call is the quickest way to get the details right. Shall I call you now, or would you rather continue here?', [
+      let how = await this.choose('Thanks. A short call is the quickest way to get the details right. Shall I call you now, pick a time for a call, or would you rather continue here?', [
         { label: '📞 Call me now', value: 'call' },
+        { label: '📅 Call me later', value: 'later' },
         { label: '💬 Continue in chat', value: 'chat' },
       ]);
       let result = null;
+      if (how === 'later') {
+        const r = await this.scheduleLater();
+        if (r.result) result = r.result;
+        else how = r.redirect;
+      }
       if (how === 'call') {
         this.details = await this.draftDetails();
         result = await this.callIntake();
@@ -412,5 +495,17 @@ function fmtIST(iso) {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function normalisePhone(raw) {
+  const s = String(raw || '').trim();
+  const digits = s.replace(/\D/g, '');
+  let out = null;
+  if (s.startsWith('+')) out = '+' + digits;
+  else if (digits.length === 10) out = '+91' + digits;
+  else if (digits.length >= 11 && digits.length <= 15 && !digits.startsWith('0')) out = '+' + digits; // Telegram contacts omit '+'
+  return out && /^\+[1-9]\d{7,14}$/.test(out) ? out : null;
+}
+
+function maskPhone(p) { return p.slice(0, 3) + '****' + p.slice(-3); }
 
 module.exports = { start };
