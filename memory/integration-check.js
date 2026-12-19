@@ -38,13 +38,27 @@ try {
   const mem='http://127.0.0.1:'+memory.server.address().port
   const voicePort=await freePort(),clinicPort=await freePort()
   const voice='http://127.0.0.1:'+voicePort,clinic='http://127.0.0.1:'+clinicPort
-  const env={...process.env,MEMORY_URL:mem,MEMORY_PATIENT_ID:'demo-patient',VOICE_URL:voice,
-    VOICE_CALLBACK_SECRET:'test-callback',CALENDAR_MODE:'seed'}
+  const env={...process.env,MEMORY_URL:mem,MEMORY_PATIENT_ID:'demo-patient',VOICE_URL:voice,CLINIC_URL:clinic,
+    VOICE_CALLBACK_SECRET:'test-callback',VOICE_TOOLS_SECRET:'test-tools',ALLOW_DEMO_PATIENT_FALLBACK:'1',CALENDAR_MODE:'seed'}
   for(const [folder,extra] of [['voice',{PORT:String(voicePort),MEMORY_TOKEN:'demo-voice-token'}],
     ['clinic',{CLINIC_PORT:String(clinicPort),MEMORY_TOKEN:'demo-intake-token'}]]) {
     children.push(spawn(process.execPath,['server.js'],{cwd:join(root,folder),env:{...env,...extra},stdio:'ignore'}))
   }
   await Promise.all([wait(voice),wait(clinic)])
+  const matched=await request(voice,'/tools/match-doctors',{
+    concern:'Knee pain',language:'en',maxFeeInr:'950',mode:'video',city:''},'test-tools')
+  assert.equal(matched.doctors.length,3)
+  const availability=await request(voice,'/tools/check-availability',{shortlistToken:matched.shortlistToken},'test-tools')
+  assert.deepEqual(availability.doctors.map(d=>d.doctorId),matched.doctors.map(d=>d.id))
+  const chosen=availability.doctors[0]
+  const selection={intakeId:'call-123',doctorId:chosen.doctorId,slotId:chosen.slots[0].slotId,
+    shortlistToken:matched.shortlistToken,confirmed:true}
+  const reservation=await request(voice,'/tools/book-doctor',selection,'test-tools')
+  const replay=await request(voice,'/tools/book-doctor',selection,'test-tools')
+  assert.equal(reservation.bookingId,replay.bookingId)
+  const dashboard=await request(clinic,'/matched-bookings/list',{},'demo-doctor-token')
+  assert.equal(dashboard.bookings[0].bookingId,reservation.bookingId)
+
   await request(mem,'/v1/updates',{patientId:'demo-patient',text:'Telegram report',requestKey:'tg-1'},'demo-telegram-token')
   await request(voice,'/intakes',{intakeId:'visit-1',concern:'Voice concern',language:'en',consent:true})
   await request(voice,'/callbacks/completed',{intakeId:'visit-1',callId:'call-1',summary:'Call report'},'test-callback')
@@ -55,6 +69,16 @@ try {
   assert.deepEqual(history.entries.map(e=>e.text),['Telegram report','Voice concern','Call report','Doctor follow-up'])
   const voiceHistory=await request(mem,'/v1/context',{patientId:'demo-patient'},'demo-voice-token')
   assert.equal(voiceHistory.entries.at(-1).kind,'doctor_note')
+  await request(voice,'/intakes',{intakeId:'call-web',patientId:'web-0123456789',concern:'Separate report',language:'en',consent:true})
+  const separate=await request(mem,'/v1/context',{patientId:'web-0123456789'},'demo-voice-token')
+  assert.equal(separate.entries[0].text,'Separate report')
+  const original=await request(mem,'/v1/context',{patientId:'demo-patient'},'demo-voice-token')
+  assert.ok(!original.entries.some(e=>e.text==='Separate report'))
+  const webSelection={...selection,intakeId:'call-web',slotId:chosen.slots[1].slotId}
+  const webBooking=await request(voice,'/tools/book-doctor',webSelection,'test-tools')
+  assert.equal(webBooking.patientId,'web-0123456789')
+  const webDashboard=await request(clinic,'/matched-bookings/list',{patientId:'web-0123456789'},'demo-doctor-token')
+  assert.equal(webDashboard.bookings[0].bookingId,webBooking.bookingId)
   console.log('Cross-channel integration passed')
 } finally {
   await Promise.all(children.map(c=>new Promise(r=>{if(c.exitCode!==null) return r();c.once('exit',r);c.kill()})))

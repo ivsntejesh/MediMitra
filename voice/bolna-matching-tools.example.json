@@ -1,0 +1,150 @@
+{
+  "tools": [
+    {
+      "name": "match_doctors",
+      "description": "Find up to three mock doctors after the caller describes their concern and language. Ask about budget and visit preference if appropriate. Use a brief English description of the concern, without identifying details. This does not book or check calendars.",
+      "pre_call_message": "Let me find suitable doctors.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "concern": {
+            "type": "string",
+            "description": "Brief English description of the caller's concern, without identifying details."
+          },
+          "language": {
+            "type": "string",
+            "enum": [
+              "en",
+              "kn",
+              "hi"
+            ],
+            "description": "Language the caller wants the doctor to speak."
+          },
+          "maxFeeInr": {
+            "type": "string",
+            "description": "Maximum fee in INR as digits, or 0 if no budget was stated."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "video",
+              "in_person",
+              "any"
+            ],
+            "description": "Visit preference, or any if unspecified."
+          },
+          "city": {
+            "type": "string",
+            "description": "City for an in-person visit, or empty string if unspecified."
+          }
+        },
+        "required": [
+          "concern",
+          "language",
+          "maxFeeInr",
+          "mode",
+          "city"
+        ]
+      },
+      "key": "custom_task",
+      "value": {
+        "method": "POST",
+        "url": "https://REPLACE_PUBLIC_VOICE_HOST/tools/match-doctors",
+        "api_token": "Bearer REPLACE_VOICE_TOOLS_SECRET",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "param": {
+          "concern": "%(concern)s",
+          "language": "%(language)s",
+          "maxFeeInr": "%(maxFeeInr)s",
+          "mode": "%(mode)s",
+          "city": "%(city)s"
+        }
+      }
+    },
+    {
+      "name": "check_doctor_availability",
+      "description": "Check calendars only after match_doctors returns matched. Pass the shortlistToken from that result exactly. If the caller changes constraints, match again first.",
+      "pre_call_message": "One moment while I check those doctors' availability.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "shortlistToken": {
+            "type": "string",
+            "description": "Exact shortlistToken returned by match_doctors."
+          }
+        },
+        "required": [
+          "shortlistToken"
+        ]
+      },
+      "key": "custom_task",
+      "value": {
+        "method": "POST",
+        "url": "https://REPLACE_PUBLIC_VOICE_HOST/tools/check-availability",
+        "api_token": "Bearer REPLACE_VOICE_TOOLS_SECRET",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "param": {
+          "shortlistToken": "%(shortlistToken)s"
+        }
+      }
+    },
+    {
+      "name": "book_matched_doctor",
+      "description": "Book the selected doctor and slot only after the caller explicitly confirms both. Pass the exact shortlistToken, doctorId and slotId from the latest results. Never claim a booking until status is confirmed.",
+      "pre_call_message": "I will confirm that appointment now.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "doctorId": {
+            "type": "string"
+          },
+          "slotId": {
+            "type": "string"
+          },
+          "shortlistToken": {
+            "type": "string"
+          },
+          "confirmed": {
+            "type": "string",
+            "enum": [
+              "true",
+              "false"
+            ],
+            "description": "True only after the caller explicitly confirms the doctor and time."
+          },
+          "call_sid": {
+            "type": "string",
+            "description": "System call ID, injected by Bolna."
+          }
+        },
+        "required": [
+          "doctorId",
+          "slotId",
+          "shortlistToken",
+          "confirmed",
+          "call_sid"
+        ]
+      },
+      "key": "custom_task",
+      "value": {
+        "method": "POST",
+        "url": "https://REPLACE_PUBLIC_VOICE_HOST/tools/book-doctor",
+        "api_token": "Bearer REPLACE_VOICE_TOOLS_SECRET",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "param": {
+          "doctorId": "%(doctorId)s",
+          "slotId": "%(slotId)s",
+          "shortlistToken": "%(shortlistToken)s",
+          "confirmed": "%(confirmed)s",
+          "intakeId": "%(call_sid)s"
+        }
+      }
+    }
+  ]
+}

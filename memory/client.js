@@ -6,7 +6,7 @@ export function memoryClient({url=process.env.MEMORY_URL,token=process.env.MEMOR
     if(!response.ok) throw Error('Memory service unavailable or access denied')
     return response.json()
   }
-  return {context:()=>call('/v1/context',{}),
+  return {forPatient:id=>memoryClient({url,token,patientId:id}),context:()=>call('/v1/context',{}),
     update:(encounterId,text,requestKey)=>call('/v1/updates',{encounterId,text,requestKey}),
     doctorContext:doctorToken=>call('/v1/doctor-context',{},doctorToken),
     doctorNote:(encounterId,text,requestKey,doctorToken)=>call('/v1/doctor-notes',{encounterId,text,requestKey},doctorToken)}
