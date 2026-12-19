@@ -1,5 +1,6 @@
 import {readFileSync} from 'node:fs'
 import {createHash,randomUUID} from 'node:crypto'
+import {memoryClient} from '../memory/client.js'
 const page = readFileSync(new URL('./doctor.html',import.meta.url))
 const minute = 60000
 export function calendar(now) {
@@ -15,7 +16,7 @@ const supportsLanguage = (slot,language)=>(slot.languages??[slot.language]).incl
 const languageNames={en:'English',kn:'Kannada',hi:'Hindi'}
 const visitTime=new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',hour:'numeric',minute:'2-digit'})
 export function clinic({now=Date.now, slots=calendar(now()), schedule=setTimeout,
-  voice=process.env.VOICE_URL || 'http://127.0.0.1:3001', calendarBackend}={}) {
+  voice=process.env.VOICE_URL || 'http://127.0.0.1:3001', calendarBackend, memory=process.env.MEMORY_URL?memoryClient():null}={}) {
   const bookings=new Map(), reserved=new Set()
   let bookingQueue=Promise.resolve()
   async function send(b,manual=false) {
@@ -56,6 +57,28 @@ export function clinic({now=Date.now, slots=calendar(now()), schedule=setTimeout
           .map(({slotId,doctor,startsAt})=>({slotId,doctor,language:lang,startsAt}))})
       }
       if(route==='GET /bookings') return reply(200,{bookings:[...bookings.values()]})
+      if(route==='POST /doctor-context') {
+        if(!memory) return error(503,'memory_unavailable')
+        const bearer=req.headers.authorization?.match(/^Bearer (.+)$/)?.[1]
+        if(!bearer) return error(401,'doctor_credential_required')
+        try { return reply(200,await memory.doctorContext(bearer)) }
+        catch { return error(403,'doctor_access_denied') }
+      }
+      const noteRoute=route.match(/^POST \/bookings\/([\w-]+)\/notes$/)
+      if(noteRoute) {
+        if(!memory) return error(503,'memory_unavailable')
+        const b=bookings.get(noteRoute[1])
+        if(!b) return error(404,'booking_missing')
+        const bearer=req.headers.authorization?.match(/^Bearer (.+)$/)?.[1]
+        if(!bearer) return error(401,'doctor_credential_required')
+        let raw=''
+        for await(const chunk of req) { raw+=chunk; if(raw.length>16000) return error(400,'invalid_body') }
+        let data
+        try { data=JSON.parse(raw) } catch { return error(400,'invalid_json') }
+        if(!valid(data?.text) || !id(data?.requestKey)) return error(400,'invalid_note')
+        try { return reply(200,await memory.doctorNote(b.intakeId,data.text,data.requestKey,bearer)) }
+        catch { return error(503,'note_not_saved_check_credential') }
+      }
       const trigger=route.match(/^POST \/bookings\/([\w-]+)\/brief$/)
       if(trigger){
         const b=bookings.get(trigger[1])

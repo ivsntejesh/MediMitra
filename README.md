@@ -1,5 +1,11 @@
 # MediMitra
 
+## Shared memory
+
+The integrated demo also starts the shared memory MCP on port 3003. See
+[memory/README.md](memory/README.md) for doctor access, Telegram setup, tests
+and synthetic-data limitations. Use Node 22.13 or newer.
+
 ## Integrated rehearsal
 
 Install dependencies with `npm ci --prefix voice`, `npm ci --prefix clinic` and

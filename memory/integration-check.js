@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { createServer } from 'node:net'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createMemoryServer, demoCredentials } from './server.js'
+
+const dir=mkdtempSync(join(tmpdir(),'medimitra-integration-'))
+const memory=createMemoryServer({path:join(dir,'memory.sqlite'),credentials:demoCredentials})
+const children=[]
+const root=fileURLToPath(new URL('../',import.meta.url))
+async function freePort(){
+  const server=createServer()
+  await new Promise(r=>server.listen(0,'127.0.0.1',r))
+  const port=server.address().port
+  await new Promise(r=>server.close(r))
+  return port
+}
+async function request(url,path,body,token){
+  const r=await fetch(url+path,{method:body===undefined?'GET':'POST',
+    headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},
+    ...(body===undefined?{}:{body:JSON.stringify(body)})})
+  const data=await r.json()
+  assert.ok(r.ok,JSON.stringify({status:r.status,data}))
+  return data
+}
+async function wait(url){
+  for(let i=0;i<100;i++){
+    try { if((await fetch(url+'/health')).ok) return } catch {}
+    await new Promise(r=>setTimeout(r,100))
+  }
+  throw Error('Service did not start: '+url)
+}
+try {
+  await new Promise(r=>memory.server.listen(0,'127.0.0.1',r))
+  const mem='http://127.0.0.1:'+memory.server.address().port
+  const voicePort=await freePort(),clinicPort=await freePort()
+  const voice='http://127.0.0.1:'+voicePort,clinic='http://127.0.0.1:'+clinicPort
+  const env={...process.env,MEMORY_URL:mem,MEMORY_PATIENT_ID:'demo-patient',VOICE_URL:voice,
+    VOICE_CALLBACK_SECRET:'test-callback',CALENDAR_MODE:'seed'}
+  for(const [folder,extra] of [['voice',{PORT:String(voicePort),MEMORY_TOKEN:'demo-voice-token'}],
+    ['clinic',{CLINIC_PORT:String(clinicPort),MEMORY_TOKEN:'demo-intake-token'}]]) {
+    children.push(spawn(process.execPath,['server.js'],{cwd:join(root,folder),env:{...env,...extra},stdio:'ignore'}))
+  }
+  await Promise.all([wait(voice),wait(clinic)])
+  await request(mem,'/v1/updates',{patientId:'demo-patient',text:'Telegram report',requestKey:'tg-1'},'demo-telegram-token')
+  await request(voice,'/intakes',{intakeId:'visit-1',concern:'Voice concern',language:'en',consent:true})
+  await request(voice,'/callbacks/completed',{intakeId:'visit-1',callId:'call-1',summary:'Call report'},'test-callback')
+  const {slots}=await request(clinic,'/slots?language=en')
+  const booking=await request(clinic,'/bookings',{intakeId:'visit-1',slotId:slots[0].slotId,language:'en',summary:'Voice concern',unknowns:[]})
+  await request(clinic,'/bookings/'+booking.bookingId+'/notes',{text:'Doctor follow-up',requestKey:'note-1'},'demo-doctor-token')
+  const history=await request(clinic,'/doctor-context',{},'demo-doctor-token')
+  assert.deepEqual(history.entries.map(e=>e.text),['Telegram report','Voice concern','Call report','Doctor follow-up'])
+  const voiceHistory=await request(mem,'/v1/context',{patientId:'demo-patient'},'demo-voice-token')
+  assert.equal(voiceHistory.entries.at(-1).kind,'doctor_note')
+  console.log('Cross-channel integration passed')
+} finally {
+  await Promise.all(children.map(c=>new Promise(r=>{if(c.exitCode!==null) return r();c.once('exit',r);c.kill()})))
+  await new Promise(r=>memory.server.close(r));memory.close()
+  rmSync(dir,{recursive:true,force:true})
+}

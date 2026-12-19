@@ -59,3 +59,16 @@ Calendar events persist across clinic restarts, while intake history and briefin
 are in memory. Google Calendar permits overlapping event creation, so competing writes
 from outside this clinic process can still race the recheck. Use only the two dedicated
 test calendars during rehearsal.
+
+## Cal.com test mode
+
+Create two dedicated 30-minute Cal.com event types for the test doctors.
+In clinic/.env set CALENDAR_MODE=calcom, CALCOM_API_KEY, CALCOM_EVENT_DR_A,
+CALCOM_EVENT_DR_B and CALCOM_TEST_EMAIL. Use a controlled test inbox because
+Cal.com may send booking notifications. Keep the key out of Git and chat.
+Run npm run calendar:live from clinic/. The clinic fetches available slots and
+creates a confirmed booking through Cal.com API v2. The voice service continues
+to use /intakes and /briefings through the existing clinic contract.
+Only synthetic data is supported by this adapter. Slots are loaded at startup;
+restart to refresh the seven-day window. A lost booking response requires
+checking Cal.com before retrying, since automatic reconciliation is not implemented.
