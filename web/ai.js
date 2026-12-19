@@ -95,6 +95,8 @@ module.exports = function aiRouter() {
     const t0 = Date.now();
     try {
       const out = await complete(nextPrompt(input), NEXT_TIMEOUT_MS);
+      // No question and not explicitly done = bad output; let the browser retry.
+      if (!str(out.question, 200) && out.done !== true) throw new Error('bad_output');
       const reply = {
         question: str(out.question, 200),
         quickReplies: Array.isArray(out.quickReplies) ? out.quickReplies.map((q) => str(q, 40)).filter(Boolean).slice(0, 4) : [],
