@@ -34,11 +34,11 @@ app.post('/intakes', async (req, res) => {
     }
   } catch { return res.status(503).json({error:'memory_unavailable'}); }
   if (!consent) {
-    const record = { intakeId, patientId, status: 'complete', mode: 'text', summary: (details?.trim() || concern).trim(), unknowns: [] };
+    const record = { intakeId, patientId, status: 'complete', mode: 'text', summary: (details?.trim() || concern).trim(), unknowns: [], concern, language };
     intakes.set(intakeId, record);
     return res.status(202).json(record);
   }
-  const record = { intakeId, patientId, status: 'pending', mode: 'mock' };
+  const record = { intakeId, patientId, status: 'pending', mode: 'mock', concern, language };
   intakes.set(intakeId, record);
   console.log('[voice] intake', intakeId, 'mock');
   setTimeout(() => {
@@ -84,4 +84,21 @@ app.post('/briefings', (req, res) => {
   }
   res.status(202).json({ bookingId, status: 'simulated', mode: 'mock' });
 });
+// Patient-chosen callback slots (Cal.com) dialled by the Bolna agent.
+const { scheduledCalls } = require('./scheduled-calls');
+const callbacks = scheduledCalls({
+  contextFor: async intakeId => {
+    const record = intakeId ? intakes.get(intakeId) : null;
+    const base = await memory.catch(() => null);
+    const shared = base && record?.patientId ? base.forPatient(record.patientId) : base;
+    const ctx = shared ? await shared.context().catch(() => null) : null;
+    const history = (ctx?.entries || []).map(e => e.source + ': ' + e.text).join('\n');
+    return { summary: record?.summary, concern: record?.concern, language: record?.language, history };
+  },
+});
+callbacks.routes(app);
+callbacks.start();
+// Emergency: real numbers only, no simulated ambulance booking.
+const { emergencyRoutes } = require('./emergency');
+emergencyRoutes(app);
 app.listen(Number(process.env.PORT || 3001), '127.0.0.1', () => console.log('[voice] mock service ready'));
