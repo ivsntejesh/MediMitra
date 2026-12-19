@@ -34,7 +34,9 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
     memory.catch(()=>{}); // Reported per request as memory_unavailable.
   }
   const app = express();
+  app.locals.followups = require('./followup-worker').followupWorker({env,fetcher,bolna,log});
   app.use(express.json({ limit: '16kb' }));
+  require('./consultation-report')(app,{env,bolna});
   const intakes = new Map();
   const briefings = new Map();
   require('./matching-tools.js')(app);
@@ -105,6 +107,7 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
     if (consent && existing && existing.status !== 'failed') return res.status(202).json(view(existing));
     try {
       const shared=await memoryFor(patientId);
+      if (shared && patientId) await shared.setLanguage?.(language).catch(()=>{});
       if(shared) {
         const report=[concern,details].filter(Boolean).join('. ');
         await shared.update(intakeId,report,'intake-'+digest(intakeId+'\n'+report));
@@ -234,6 +237,7 @@ module.exports = { createApp };
 if (require.main === module) {
   const app = createApp();
   app.locals.callbacks.start();
+  app.locals.followups.start();
   const mode = (process.env.VOICE_MODE || 'mock') === 'live' ? 'live' : 'mock';
   app.listen(Number(process.env.PORT || 3001), '127.0.0.1', () => console.log(`[voice] ${mode} service ready`));
 }

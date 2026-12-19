@@ -1,6 +1,7 @@
 import http from 'node:http'
 import { timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { createFollowups } from './followups.js'
 import { openStore, MemoryError } from './store.js'
 import { createDoctorDiscovery, discoveryTool } from '../clinic/doctor-discovery.js'
 import { matchingTools } from '../clinic/doctor-matching.js'
@@ -45,6 +46,7 @@ export function createMemoryServer({path,credentials,telegramSecret,telegramBind
     new Set(credentials.map(c=>c.token)).size!==credentials.length ||
     new Set(credentials.map(c=>c.id)).size!==credentials.length) throw Error('Invalid memory credentials')
   const store=openStore(path)
+  const followups=createFollowups(path)
   const bookings=createMatchedBookings(path)
   const matcher=bookings.matcher
   async function invoke(actor,name,args) {
@@ -71,7 +73,10 @@ export function createMemoryServer({path,credentials,telegramSecret,telegramBind
         throw e
       }
     }
-    if (name==='get_patient_context' || name==='get_encounter') return store.context(actor,args)
+    if (name==='get_patient_context' || name==='get_encounter') {
+      const context=store.context(actor,args)
+      return {...context,language:followups.languageFor(args.patientId)}
+    }
     if (name==='correct_memory' && !args.supersedes) throw new MemoryError(400,'invalid_input')
     if (name!=='correct_memory' && args.supersedes) throw new MemoryError(400,'use_correct_memory')
     const kind=name==='save_doctor_notes'?'doctor_note':name==='correct_memory'?args.kind:'patient_report'
@@ -141,6 +146,16 @@ export function createMemoryServer({path,credentials,telegramSecret,telegramBind
           return reply(200,{jsonrpc:'2.0',id:rpc.id,result})
         } catch { return reply(200,{jsonrpc:'2.0',id:rpc.id,error:{code:-32603,message:'Internal error'}}) }
       }
+      if(req.method==='POST' && url.pathname==='/v1/patient-language') return reply(200,followups.preference(actor,await body()))
+      if(req.method==='POST' && url.pathname==='/v1/followups') {
+        const input=await body()
+        const job=followups.create(actor,input)
+        store.append(actor,{patientId:job.patientId,encounterId:job.encounterId,
+          kind:'doctor_note',text:job.instructions,requestKey:'followup-'+job.id})
+        return reply(200,job)
+      }
+      if(req.method==='POST' && url.pathname==='/v1/followups/due') return reply(200,{jobs:followups.due(actor)})
+      if(req.method==='POST' && url.pathname==='/v1/followups/status') return reply(200,followups.transition(actor,await body()))
       const matchedRecord=url.pathname.match(/^\/v1\/matched-bookings\/([\w-]+)\/(context|notes)$/)
       if(req.method==='POST' && matchedRecord) {
         try {
@@ -168,7 +183,7 @@ export function createMemoryServer({path,credentials,telegramSecret,telegramBind
       return reply(404,{error:'not_found'})
     } catch(e) { return reply(e instanceof MemoryError?e.status:503,{error:e instanceof MemoryError?e.code:'unavailable'}) }
   })
-  return {server,close:()=>{bookings.close();store.close()}}
+  return {server,close:()=>{bookings.close();followups.close();store.close()}}
 }
 
 if(process.argv[1] && import.meta.url===new URL('file://'+process.argv[1]).href) {
