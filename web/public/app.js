@@ -179,13 +179,19 @@ async function main() {
   bot('Which language would you like to speak in?');
   state.language = await choose(LANGS.map((l) => ({ label: l.label, value: l.code })));
 
-  bot('Thanks. A short call is the quickest way to get the details right. Shall I call you now, or would you rather continue here?');
-  const how = await choose([
+  bot('Thanks. A short call is the quickest way to get the details right. Shall I call you now, pick a time for a call, or would you rather continue here?');
+  let how = await choose([
     { label: 'Call me now', value: 'call', primary: true },
+    { label: 'Call me later', value: 'later' },
     { label: 'Continue in chat', value: 'chat' },
   ]);
 
   let result = null;
+  if (how === 'later') {
+    const r = await scheduleLater();
+    if (r.result) result = r.result;
+    else how = r.redirect;
+  }
   if (how === 'call') {
     state.details = await draftDetails();
     result = await callIntake();
@@ -264,10 +270,103 @@ async function draftDetails() {
 
 async function redFlagStop(text, force) {
   if (!force && !RED_FLAGS.test(text)) return false;
-  error('This could be an emergency. Please call 112 or go to the nearest emergency department now. I have stopped booking so you are not delayed.');
-  setStatus('Urgent: call 112');
+  error('This could be an emergency. Please call 108 (ambulance) or 112, or go to the nearest emergency department now. I have stopped booking so you are not delayed.');
+  setStatus('Urgent: call 108 / 112');
+  // Tap-to-call numbers from B's /emergency (108, 112, optional partner line).
+  const r = await api('GET', '/voice/emergency');
+  const lines = (r.ok && Array.isArray(r.data.contacts) ? r.data.contacts : null)
+    || [{ label: 'Ambulance (108)', tel: '108' }, { label: 'Emergency (112)', tel: '112' }];
+  actionsEl.innerHTML = '';
+  for (const c of lines.slice(0, 4)) {
+    const num = String(c.tel || '').replace(/[^+\d]/g, '');
+    if (!num) continue;
+    const a = document.createElement('a');
+    a.className = 'chip primary';
+    a.href = 'tel:' + num;
+    a.textContent = 'Call ' + (c.label || num);
+    actionsEl.appendChild(a);
+  }
   return true;
 }
+
+// "Call me later": pick a Cal.com callback slot from B, give a number, and
+// B's agent calls at that time with this chat's context.
+// Returns { result } to continue to booking, or { redirect: 'call'|'chat' }.
+async function scheduleLater() {
+  const t = typing('Finding call times…');
+  const r = await api('GET', '/voice/scheduled-calls/slots');
+  t.done();
+  const slots = r.ok && Array.isArray(r.data.slots) ? r.data.slots.slice(0, 6) : [];
+  if (!slots.length) {
+    const l = await api('GET', `/voice/scheduled-calls/link?intakeId=${encodeURIComponent(state.intakeId)}`);
+    if (l.ok && /^https:\/\//.test(l.data.url || '')) {
+      const card = document.createElement('div');
+      card.className = 'msg bot';
+      card.append('Pick a call time here: ');
+      const a = document.createElement('a');
+      a.href = l.data.url; a.target = '_blank'; a.rel = 'noopener'; a.textContent = 'open the calendar';
+      card.appendChild(a);
+      chatEl.appendChild(card); scroll();
+    } else {
+      error(r.ok ? 'There are no call times open right now.' : 'Scheduling a call isn\'t available right now.');
+    }
+    const v = await choose([
+      { label: 'Call me now', value: 'call', primary: true },
+      { label: 'Continue in chat', value: 'chat' },
+    ]);
+    return { redirect: v };
+  }
+
+  bot('When should we call you?');
+  const start = await choose(slots.map((iso) => ({ label: fmtIST(iso), value: iso })));
+
+  let phone = null;
+  bot('What number should we call? Include the country code, for example +91 98xxxxxxxx.');
+  while (!phone) {
+    const raw = await ask('+91 98xxxxxxxx');
+    phone = normalisePhone(raw);
+    if (!phone) bot('That doesn\'t look like a phone number. Please try again, for example +91 98xxxxxxxx.');
+  }
+
+  // Leave the chat so far with B so the scheduled call starts from it.
+  state.details = await draftDetails();
+  const intake = await api('POST', '/voice/intakes', { intakeId: state.intakeId, concern: state.concern, details: state.details, language: state.language, consent: false, channel: 'web', patientId: state.patientId, transcript: transcript() });
+
+  for (;;) {
+    setStatus('Scheduling your call…');
+    const b = await api('POST', '/voice/scheduled-calls', { intakeId: state.intakeId, start, phone });
+    setStatus();
+    if (b.ok) {
+      note(`Call booked for ${fmtIST(b.data.startsAt || start)} to ${b.data.phone || maskPhone(phone)}. Our assistant will call with what you've told me here.`);
+      break;
+    }
+    error(`I couldn't book that call time (${b.data.error || b.status || 'network'}).`);
+    const v = await choose([
+      { label: 'Try again', value: 'retry', primary: true },
+      { label: 'Continue in chat', value: 'chat' },
+    ]);
+    if (v === 'chat') return { redirect: 'chat' };
+  }
+
+  bot('While you wait for the call, let\'s book you a doctor.');
+  if (intake.ok) {
+    const done = await pollIntake('text', 'Writing up your answers…');
+    if (done.result) return { result: done.result };
+  }
+  return { result: { summary: state.details || `${state.concern}.`, unknowns: [] } };
+}
+
+function normalisePhone(raw) {
+  const s = String(raw || '').trim();
+  const digits = s.replace(/\D/g, '');
+  let out = null;
+  if (s.startsWith('+')) out = '+' + digits;
+  else if (digits.length === 10) out = '+91' + digits;
+  else if (digits.length === 12 && digits.startsWith('91')) out = '+' + digits;
+  return out && /^\+[1-9]\d{7,14}$/.test(out) ? out : null;
+}
+
+function maskPhone(p) { return p.slice(0, 3) + '****' + p.slice(-3); }
 
 // Voice intake via B. Returns {summary, unknowns} or null to fall back to text.
 async function callIntake() {
