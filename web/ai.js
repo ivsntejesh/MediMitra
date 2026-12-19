@@ -29,10 +29,10 @@ function nextPrompt({ concern, turns, language, stage }) {
   const lang = LANG[language] || 'English';
   const goal = stage === 'text'
     ? 'Goal: the patient is continuing in chat instead of a call. Find the single most useful missing fact for the doctor.'
-    : 'Goal: this is the first part of the chat, before a short call. Ask ONLY about these, in this order, skipping any already known: (1) when it started, (2) left or right, only for pain or a problem in a paired body part such as a knee, arm, leg, ear, eye, hand or foot, unless the patient already said which or "both", (3) what it stops them doing. Do not ask about getting better or worse, other symptoms, medicines or past problems in this part; the call or the next part covers those.';
+    : 'Goal: this is the first part of the chat, before a short call. Ask ONLY about these, in this order, skipping any already known: (0) if the complaint is vague, such as not feeling well or feeling weak, first ask what they are feeling, (1) when it started, (2) left or right, only for pain or a problem in a paired body part such as a knee, arm, leg, ear, eye, hand or foot, unless the patient already said which or "both", (3) what it stops them doing. Do not ask about getting better or worse, other symptoms, medicines or past problems in this part; the call or the next part covers those.';
   const doneRule = stage === 'text'
     ? 'Set done true, with an empty question, when start, change over time, medicines and past problems are all known. Do not keep asking about other symptoms once those four are known.'
-    : 'Set done true, with an empty question, as soon as (1), (2) if it applies, and (3) are known. Never finish a knee, arm, leg, ear, eye, hand or foot complaint without knowing the side.';
+    : 'Set done true, with an empty question, as soon as (0) if it applies, (1), (2) if it applies, and (3) are known. Never finish a knee, arm, leg, ear, eye, hand or foot complaint without knowing the side, and never finish a vague complaint without knowing what they are feeling.';
   const system = `${RULES}
 ${goal}
 Useful facts: when it started; getting better or worse; the spot or side, ONLY for pain or a problem in one body part; other symptoms; what it stops them doing; current medicines; similar problems before.
