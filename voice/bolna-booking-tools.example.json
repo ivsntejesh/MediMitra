@@ -1,0 +1,49 @@
+{
+  "tools": [
+    {
+      "name": "get_clinic_slots",
+      "description": "Get the clinic's open appointment times after the read-back, only if no emergency signs came up. Offer at most two of the returned times, each with the doctor and the time exactly as given. Never offer a time this tool did not return.",
+      "pre_call_message": "Let me check the open times.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "intake_id": {"type": "string", "description": "The intake ID from the prompt, exactly as given."},
+          "language": {"type": "string", "enum": ["en", "hi", "kn", "ta", "te"], "description": "Language the patient wants the doctor to speak."}
+        },
+        "required": ["intake_id", "language"]
+      },
+      "key": "custom_task",
+      "value": {
+        "method": "POST",
+        "url": "https://REPLACE_PUBLIC_VOICE_HOST/tools/slots",
+        "api_token": "Bearer REPLACE_VOICE_TOOLS_SECRET",
+        "headers": {"Content-Type": "application/json"},
+        "param": {"intake_id": "%(intake_id)s", "language": "%(language)s"}
+      }
+    },
+    {
+      "name": "book_clinic_slot",
+      "description": "Book the time the patient chose. Use a slot_id and its language from the latest get_clinic_slots result. Confirm the booking to the patient only if this returns status confirmed. On slot_taken, get the open times again.",
+      "pre_call_message": "Booking that for you now.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "intake_id": {"type": "string", "description": "The intake ID from the prompt, exactly as given."},
+          "slot_id": {"type": "string", "description": "slot_id of the chosen time from get_clinic_slots."},
+          "language": {"type": "string", "enum": ["en", "hi", "kn", "ta", "te"], "description": "language of the chosen slot from get_clinic_slots."},
+          "summary": {"type": "string", "description": "The confirmed read-back in English, one or two sentences, facts only, with the patient's corrections."},
+          "unknowns": {"type": "string", "description": "Comma-separated things still unknown, in English, or none."}
+        },
+        "required": ["intake_id", "slot_id", "language", "summary", "unknowns"]
+      },
+      "key": "custom_task",
+      "value": {
+        "method": "POST",
+        "url": "https://REPLACE_PUBLIC_VOICE_HOST/tools/book",
+        "api_token": "Bearer REPLACE_VOICE_TOOLS_SECRET",
+        "headers": {"Content-Type": "application/json"},
+        "param": {"intake_id": "%(intake_id)s", "slot_id": "%(slot_id)s", "language": "%(language)s", "summary": "%(summary)s", "unknowns": "%(unknowns)s"}
+      }
+    }
+  ]
+}
