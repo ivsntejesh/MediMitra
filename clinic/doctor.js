@@ -151,7 +151,7 @@ function renderDetail(v){
   }
 }
 async function fetchWorkspace(token,patientId){
-  const [matched,legacy]=await Promise.all([post('matched-bookings/list',{patientId},token),post('workspace/legacy',{patientId},token)])
+  const [matched,legacy]=await Promise.all([post('matched-bookings/list',{patientId:patientId||undefined},token),post('workspace/legacy',{patientId:patientId||undefined},token)])
   return [...matched.bookings.map(b=>({...b,kind:'matched',key:'m-'+b.bookingId})),
     ...legacy.bookings.map(b=>({...b,doctorName:b.doctor,kind:'legacy',key:'l-'+b.bookingId}))]
     .sort((a,b)=>Date.parse(a.startsAt)-Date.parse(b.startsAt))
@@ -177,7 +177,7 @@ async function openWorkspace(token,patientId){
   renderList();renderDetail(visits[0])
 }
 $('access').onclick=()=>{
-  $('patient-id').value=state.patientId||'demo-patient';$('doctor-token').value='';$('access-error').textContent=''
+  $('patient-id').value=state.patientId||'';$('doctor-token').value='';$('access-error').textContent=''
   $('access-dialog').showModal()
 }
 $('cancel').onclick=()=>$('access-dialog').close()
@@ -200,6 +200,6 @@ for(const button of document.querySelectorAll('.nav'))button.onclick=()=>{
 renderList();renderDetail(null)
 fetch('workspace/config').then(r=>r.json()).then(async config=>{
   state.demo=config.demo===true;$('demo-access').hidden=!state.demo
-  if(state.demo)await openWorkspace('demo-doctor-token','demo-patient')
+  if(state.demo)await openWorkspace('demo-doctor-token','')
 }).catch(()=>{})
 setInterval(()=>reload(false),15000)

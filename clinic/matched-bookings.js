@@ -79,7 +79,10 @@ export function createMatchedBookings(path,{now=Date.now}={}) {
     } catch(e){db.exec('ROLLBACK');throw e}
   }
   function list(actor,patientId) {
-    if(actor.role!=='doctor' || !validId(patientId) || !patientAllowed(actor,patientId)) fail(403,'patient_forbidden')
+    if(actor.role!=='doctor') fail(403,'doctor_required')
+    if(patientId==null) return db.prepare('SELECT b.*,s.starts_at FROM match_bookings b JOIN match_slots s USING(slot_id) ORDER BY s.starts_at')
+      .all().filter(b=>patientAllowed(actor,b.patient_id)).map(view)
+    if(!validId(patientId) || !patientAllowed(actor,patientId)) fail(403,'patient_forbidden')
     return db.prepare('SELECT b.*,s.starts_at FROM match_bookings b JOIN match_slots s USING(slot_id) WHERE patient_id=? ORDER BY s.starts_at')
       .all(patientId).map(view)
   }

@@ -54,8 +54,8 @@
 <dialog id="access-dialog">
   <form id="access-form">
     <div class="eyebrow">WORKSPACE ACCESS</div><h2>Open clinic workspace</h2>
-    <p>Enter a doctor credential and synthetic patient ID to load appointments.</p>
-    <label>Patient ID<input id="patient-id" value="demo-patient" required maxlength="100"></label>
+    <p>Enter a doctor credential to load authorized appointments. Optionally filter by synthetic patient ID.</p>
+    <label>Patient ID<input id="patient-id" placeholder="All authorized patients" maxlength="100"></label>
     <label>Doctor access token<input id="doctor-token" type="password" required autocomplete="off"></label>
     <p id="access-error" class="error" role="alert"></p>
     <div class="dialog-actions"><button type="button" class="secondary" id="cancel">Cancel</button><button class="primary">Open workspace</button></div>

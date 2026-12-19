@@ -97,10 +97,18 @@ export function clinic({now=Date.now, slots=calendar(now()), schedule=setTimeout
         for await(const chunk of req){raw+=chunk;if(raw.length>1000)return error(400,'invalid_body')}
         let patientId
         try { patientId=JSON.parse(raw).patientId } catch { return error(400,'invalid_json') }
-        if(!id(patientId)) return error(400,'invalid_patient')
+        if(patientId!=null && !id(patientId)) return error(400,'invalid_patient')
         try {
-          await memory.forPatient(patientId).doctorContext(bearer)
-          return reply(200,{bookings:[...bookings.values()].filter(b=>(b.patientId??'demo-patient')===patientId)})
+          if(patientId!=null){
+            await memory.forPatient(patientId).doctorContext(bearer)
+            return reply(200,{bookings:[...bookings.values()].filter(b=>(b.patientId??'demo-patient')===patientId)})
+          }
+          const visible=[]
+          await memory.doctorContext(bearer)
+          for(const b of bookings.values()){
+            try { await memory.forPatient(b.patientId??'demo-patient').doctorContext(bearer); visible.push(b) } catch {}
+          }
+          return reply(200,{bookings:visible})
         } catch { return error(403,'doctor_access_denied') }
       }
       if(route==='GET /bookings') return reply(200,{bookings:[...bookings.values()]})
