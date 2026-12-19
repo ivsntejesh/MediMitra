@@ -1,0 +1,8 @@
+{
+  "name": "medimitra-voice",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": { "start": "node --env-file-if-exists=.env server.js" },
+  "engines": { "node": ">=20.19" },
+  "dependencies": { "express": "^4.21.2" }
+}
