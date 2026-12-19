@@ -32,6 +32,7 @@ function start({ port, aiEnabled }) {
   const local = `http://127.0.0.1:${port}`;
   const tg = (method, body, timeoutMs) => telegram(token, method, body, timeoutMs);
   const sessions = new Map(); // chatId -> Session
+  const firstNames = new Map(); // chatId -> Telegram first name, for the doctor's post-visit calls
   let offset = 0;
   let running = true;
 
@@ -68,6 +69,7 @@ function start({ port, aiEnabled }) {
         return;
       }
       const m = u.message;
+      if (m.from && m.from.first_name) firstNames.set(chatId, String(m.from.first_name).trim().slice(0, 60));
       if (m.voice || m.audio || m.document || (m.photo && m.photo.length)) { await onMedia(chatId, m); return; }
       if (!text) return;
       await deliverText(chatId, text);
@@ -612,7 +614,7 @@ These are from the clinic directory. Pick any open time below.`);
         })));
         const body = {
           intakeId: this.intakeId, slotId: slot.slotId, language: slot.language || this.language,
-          patientId: this.patientId,
+          patientId: this.patientId, ...(firstNames.get(this.chatId) ? { patientName: firstNames.get(this.chatId) } : {}),
           summary: confirmed.summary, unknowns: confirmed.unknowns,
         };
         for (;;) {
@@ -622,6 +624,7 @@ These are from the clinic directory. Pick any open time below.`);
             await this.send(`✅ Appointment confirmed\n\nDoctor: ${slot.doctor}\nWhen: ${fmtIST(slot.startsAt)}\nLanguage: ${LANG_NAME[slot.language] || slot.language}\nBooking: ${b.data.bookingId}\n\n${slot.doctor} will get your summary before the visit, so you won't need to repeat yourself. Send /start for a new request.`);
             console.log(`[telegram] booked ${b.data.bookingId} intakeId=${this.intakeId}`);
             watchDoctorQuestions(this, b.data.bookingId, { doctor: slot.doctor, startsAt: slot.startsAt });
+            watchDebrief(this.chatId, b.data.bookingId, { doctor: slot.doctor, startsAt: slot.startsAt });
             return;
           }
           const v = await this.choose(`The booking didn't go through (${b.data.error || b.status || 'network'}).`, [
@@ -657,6 +660,9 @@ These are from the clinic directory. Pick any open time below.`);
         this.details = await this.draftDetails();
         result = await this.callIntake();
         if (result) {
+          // B briefs the doctor after every non-emergency call that booked
+          // nothing; ask the patient whatever the doctor asks on that call.
+          if (!result.possibleEmergency && !result.booking) watchDoctorQuestions(this, 'intake-' + this.intakeId);
           const next = await this.afterCall(result);
           if (!next) return; // emergency stop, booked during the call, or done
           confirmed = next;
@@ -675,7 +681,8 @@ These are from the clinic directory. Pick any open time below.`);
     // part-way through keeps what was already answered.
     async answerDoctorQuestions(bookingId, doctor, questions) {
       const who = doctor || 'Your doctor';
-      await this.send(`🩺 ${who} has ${questions.length === 1 ? 'a question' : `${questions.length} questions`} before your visit (booking ${bookingId}).\n\nYour answers go straight to ${who}, so the visit can focus on you. Reply to each in a message, or tap a button if you're not sure.`);
+      const about = bookingId.startsWith('intake-') ? 'about your call summary' : `before your visit (booking ${bookingId})`;
+      await this.send(`🩺 ${who} has ${questions.length === 1 ? 'a question' : `${questions.length} questions`} ${about}.\n\nYour answers go straight to ${who}, so the visit can focus on you. Reply to each in a message, or tap a button if you're not sure.`);
       let unsent = 0;
       for (const [i, question] of questions.entries()) {
         const head = questions.length > 1 ? `Question ${i + 1} of ${questions.length}\n\n` : '';
@@ -691,8 +698,8 @@ These are from the clinic directory. Pick any open time below.`);
       }
       console.log(`[telegram] doctor questions answered booking=${bookingId} unsent=${unsent}`);
       await this.send(unsent
-        ? `Thanks. I couldn't send ${unsent === 1 ? 'one answer' : `${unsent} answers`} to ${who}, so please mention ${unsent === 1 ? 'it' : 'them'} at your visit. Send /start for a new request.`
-        : `✅ Thanks. ${who} will see your answers before the visit. Send /start for a new request.`);
+        ? `Thanks. I couldn't send ${unsent === 1 ? 'one answer' : `${unsent} answers`} to ${who}, so please mention ${unsent === 1 ? 'it' : 'them'} when you speak to ${who}. Send /start for a new request.`
+        : `✅ Thanks. ${who} will see your answers on your record. Send /start for a new request.`);
     }
 
     // After a call: share the call summary and offer next steps.
@@ -705,6 +712,7 @@ These are from the clinic directory. Pick any open time below.`);
           const b = r.booking;
           await this.send(`📞 Call summary\n\n📝 ${r.summary}\n\n✅ Booked during the call\nDoctor: ${b.doctor || 'Your doctor'}${b.startsAt ? `\nWhen: ${fmtIST(b.startsAt)}` : ''}\nBooking: ${b.bookingId}\n\nSend /start for a new request.`);
           watchDoctorQuestions(this, b.bookingId, { doctor: b.doctor, startsAt: b.startsAt });
+          watchDebrief(this.chatId, b.bookingId, { doctor: b.doctor, startsAt: b.startsAt });
           return null;
         }
         const unknown = (r.unknowns || []).length ? `\n\nStill unknown: ${r.unknowns.join(', ')}` : '';
@@ -768,7 +776,8 @@ These are from the clinic directory. Pick any open time below.`);
             s2.intakeId = session.intakeId; s2.patientId = session.patientId; s2.language = session.language;
             sessions.set(chatId, s2);
             s2.answerDoctorQuestions(bookingId, doctor, questions)
-              .catch((e) => { if (!(e instanceof Stopped)) console.error('[telegram] doctor questions error', e.message); });
+              .catch((e) => { if (!(e instanceof Stopped)) console.error('[telegram] doctor questions error', e.message); })
+              .finally(() => { if (sessions.get(chatId) === s2) s2.finished = true; });
             return;
           }
         }
@@ -776,6 +785,35 @@ These are from the clinic directory. Pick any open time below.`);
       setTimeout(tick, questions ? 20e3 : 60e3).unref();
     };
     setTimeout(tick, 5e3).unref();
+  }
+
+  // After the visit, B calls the doctor for a debrief (DEBRIEF_AFTER_MINUTES
+  // after the start, or from the dashboard). Once the doctor has confirmed the
+  // read-back, send the patient the same written instructions the follow-up
+  // call will go over. Unconfirmed or failed debriefs are never sent.
+  function watchDebrief(chatId, bookingId, { doctor, startsAt } = {}) {
+    if (!bookingId) return;
+    const visit = Date.parse(startsAt);
+    const from = Number.isFinite(visit) ? visit : Date.now();
+    const until = from + 2 * 864e5;
+    const tick = async () => {
+      if (Date.now() > until) return;
+      try {
+        const res = await fetch(`${local}/voice/debriefs/${encodeURIComponent(bookingId)}`);
+        const data = res.ok ? await res.json() : null;
+        if (data && ['failed', 'needs_review'].includes(data.status)) return;
+        if (data && data.status === 'complete' && data.instructions) {
+          const who = doctor || data.doctor || 'Your doctor';
+          const next = data.followup && data.followup.status === 'scheduled'
+            ? `\n\n📞 We'll call you on ${fmtIST(data.followup.dueAt)} to see how you're doing.` : '';
+          await tg('sendMessage', { chat_id: chatId, text: `📋 ${who}'s instructions from your visit (confirmed by ${who}):\n\n${data.instructions}${next}\n\nIf anything gets worse or you notice a warning sign, call 108 or 112 or go to the nearest emergency department.` });
+          console.log(`[telegram] sent post-visit instructions booking=${bookingId}`);
+          return;
+        }
+      } catch (_) { /* voice briefly down; try again */ }
+      setTimeout(tick, 60e3).unref();
+    };
+    setTimeout(tick, Math.max(5e3, from - Date.now())).unref();
   }
 
   // After a scheduled callback, B reports the result on GET /voice/scheduled-calls

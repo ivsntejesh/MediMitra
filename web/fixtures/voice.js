@@ -66,6 +66,19 @@ module.exports = function voiceFixture() {
     res.json({ bookingId: req.params.bookingId, status: 'complete', questions: SAMPLE_QUESTIONS, answers: b.answers, savedToRecord: false });
   });
 
+  // Post-visit debrief. The fixture clinic never calls the doctor, so the first
+  // poll after the visit starts a simulated debrief that completes 15 s later
+  // with clearly labelled sample instructions and a follow-up in 7 days.
+  const debriefs = new Map();
+  r.get('/debriefs/:bookingId', (req, res) => {
+    let d = debriefs.get(req.params.bookingId);
+    if (!d) debriefs.set(req.params.bookingId, d = { readyAt: Date.now() + 15e3 });
+    if (Date.now() < d.readyAt) return res.json({ bookingId: req.params.bookingId, status: 'pending' });
+    res.json({ bookingId: req.params.bookingId, status: 'complete', doctor: null,
+      instructions: 'Simulated debrief (not real medical advice): follow what the doctor told you at the visit, and contact the clinic if things get worse.',
+      followup: { status: 'scheduled', dueAt: new Date(d.readyAt + 7 * 864e5).toISOString() } });
+  });
+
   // Stand-ins for PR 4's Cal.com callbacks and emergency contacts.
   const scheduled = [];
   r.get('/scheduled-calls/slots', (req, res) => {

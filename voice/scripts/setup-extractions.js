@@ -51,6 +51,43 @@ const plan = [
         question: "List every question the doctor asked about the patient that the brief did not answer. Rewrite each in simple English as a short question addressed to the patient, one per line, at most 5 (for example 'Have you injured this knee before?' or 'Which medicines are you taking now, and how often?'). Use only what the doctor asked: never add questions of your own, a diagnosis or advice. Answer 'none' if the doctor asked nothing the brief did not answer." },
     ],
   },
+  {
+    agentId: process.env.BOLNA_DEBRIEF_AGENT_ID,
+    category: { name: 'Debrief', model: MODEL, skip_voicemail: true },
+    dispositions: [
+      // Read by voice/debrief.js. Only a confirmed read-back reaches the patient.
+      { name: 'instructions', is_subjective: true, subjective_type: 'text',
+        question: "In English, write the doctor's final instructions for the patient exactly as confirmed in the read-back, grouped as: Medicines (exact name, dose, how often, how many days, before or after food); Tests; Diet and activity; Avoid; Warning signs; Next follow-up. Include corrections the doctor made. Leave out anything the doctor said not to share with the patient. Use only the doctor's words: never add, interpret or complete an instruction. Answer 'none' if the doctor gave no instructions." },
+      { name: 'doctor confirmed', is_objective: true,
+        question: 'Did the doctor confirm the read-back of the instructions as correct?',
+        objective_options: yesNo('The agent read the instructions back and the doctor confirmed they are correct (after any corrections).',
+          'There was no read-back, the doctor did not confirm it, the doctor was busy, or the call ended early.') },
+      { name: 'followup in days', is_subjective: true, subjective_type: 'text',
+        question: "How many days after this visit did the doctor want the next follow-up or check-in? Answer with a number only (for example 7 for one week). Answer 'none' if the doctor gave no follow-up time." },
+    ],
+  },
+  {
+    agentId: process.env.BOLNA_FOLLOWUP_AGENT_ID,
+    category: { name: 'Follow-up', model: MODEL, skip_voicemail: true },
+    dispositions: [
+      // Read by voice/followup-worker.js and saved on the patient's record.
+      { name: 'understood instructions', is_objective: true,
+        question: "Did the patient say they understood the doctor's instructions?",
+        objective_options: [
+          { value: 'Yes', condition: 'The patient confirmed they understood the instructions.' },
+          { value: 'No', condition: 'The patient said they did not understand, or was confused about the instructions.' },
+          { value: 'Not sure', condition: 'It was not clear, or the instructions were not relayed (wrong person, bad time, voicemail).' },
+        ] },
+      { name: 'warning signs reported', is_objective: true,
+        question: 'Did the patient report any warning sign from the instructions or a possible emergency?',
+        objective_options: yesNo('The patient reported a listed warning sign or a possible emergency, or the agent told them to seek urgent care.',
+          'No warning signs or emergencies were reported.') },
+      { name: 'warning details', is_subjective: true, subjective_type: 'text',
+        question: "In English, if the patient reported a warning sign or possible emergency, write what they said in their own words. Otherwise answer with an empty string." },
+      { name: 'patient questions', is_subjective: true, subjective_type: 'text',
+        question: "In English, list every question the patient asked for the doctor or that the instructions did not cover, one per line. Answer 'none' if there were none." },
+    ],
+  },
 ];
 
 async function api(method, path, body) {

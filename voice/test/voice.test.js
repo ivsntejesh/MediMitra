@@ -361,14 +361,15 @@ test('an emergency that ends the call before the read-back still completes and b
   assert.match(brief, /What triggered it: Cannot breathe properly\. Patient said: knee pain\. stairs hurt\./);
 });
 
-test('no emergency means no doctor call from the intake', async (t) => {
+test('no emergency means an ordinary intake brief, not an emergency one', async (t) => {
   const f = fakes();
   const { send } = await start(t, { env: liveEnv, fetcher: f.fetcher });
   await send('POST', '/intakes', intake);
   Object.assign(f.executions.get('exec-1'), completed({ I: { summary: { subjective: 'Knee pain.' }, 'possible emergency': { objective: 'No' } } }));
   await send('GET', '/intakes/i1');
   await new Promise(res => setImmediate(res));
-  assert.equal(briefingCalls(f).length, 0);
+  assert.deepEqual(briefingCalls(f).map(c => c.body.user_data.booking_id), ['intake-i1']);
+  assert.doesNotMatch(briefingCalls(f)[0].body.user_data.brief, /emergency/i);
 });
 
 test('a red flag in chat briefs the doctor with the trigger and what the patient said so far', async (t) => {
@@ -402,4 +403,135 @@ test('chat emergencies in mock mode are simulated, and another patient cannot us
 test('a hung-up call that Bolna is still summarising is pending with callEnded', () => {
   const { interpretIntake } = require('../bolna');
   assert.deepEqual(interpretIntake({ status: 'call-disconnected' }), { state: 'pending', callEnded: true });
+});
+
+// Post-visit: Doctor Debrief -> follow-up job -> Patient Follow-up call.
+const MEMORY = 'http://memory.test';
+function withMemory(f, { jobs = [] } = {}) {
+  const posts = [];
+  const fetcher = async (url, options = {}) => {
+    if (!url.startsWith(MEMORY)) return f.fetcher(url, options);
+    const body = JSON.parse(options.body);
+    posts.push({ path: url.slice(MEMORY.length), auth: options.headers.Authorization, body });
+    if (url.endsWith('/v1/followups')) return json(201, { id: 'job-1', status: 'pending', dueAt: body.dueAt });
+    if (url.endsWith('/v1/followups/due')) return json(200, { jobs: jobs.splice(0) });
+    return json(200, { ok: true });
+  };
+  return { fetcher, posts };
+}
+const debriefEnv = { ...liveEnv, BOLNA_DEBRIEF_AGENT_ID: 'debrief-agent', BOLNA_FOLLOWUP_AGENT_ID: 'followup-agent',
+  MEMORY_URL: MEMORY, MEMORY_TOKEN: 'voice-token', DOCTOR_MEMORY_TOKEN: 'doctor-token', FOLLOWUPS_ENABLED: '1' };
+const visit = { bookingId: 'b1', intakeId: 'i1', patientId: 'tg-0123456789abcdef', patientName: 'Ravi', doctor: 'Dr A',
+  startsAt: '2026-12-20T17:00:00+05:30', language: 'kn', brief: 'Right knee pain.', concern: 'Right knee pain on stairs.' };
+
+test('debrief calls the doctor with the shared case context and schedules the confirmed follow-up', async (t) => {
+  const f = fakes();
+  const m = withMemory(f);
+  const { send, tick } = await start(t, { env: debriefEnv, fetcher: m.fetcher, memory: Promise.resolve(null) });
+  const r = await send('POST', '/debriefs', visit);
+  assert.deepEqual(r.data, { bookingId: 'b1', status: 'queued', mode: 'live' });
+  assert.equal((await send('POST', '/debriefs', visit)).status, 202);
+  const calls = f.calls.filter(c => c.url === BOLNA + '/call');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].body, { agent_id: 'debrief-agent', recipient_phone_number: '+912222222222',
+    user_data: { booking_id: 'b1', patient_name: 'Ravi', patient_language: 'Kannada', brief: 'Right knee pain.' } });
+  assert.equal((await send('GET', '/debriefs/b1')).data.status, 'pending');
+  f.executions.set('exec-1', completed({ Debrief: { instructions: { subjective: 'Medicines: Tab Paracetamol 650 mg after food, twice a day, 5 days.' },
+    doctor_confirmed: { objective: 'Yes' }, followup_in_days: { subjective: '7' } } }));
+  tick(20000);
+  const done = (await send('GET', '/debriefs/b1')).data;
+  assert.equal(done.status, 'complete');
+  assert.equal(done.instructions, 'Medicines: Tab Paracetamol 650 mg after food, twice a day, 5 days.');
+  assert.deepEqual(done.followup, { status: 'scheduled', id: 'job-1', dueAt: '2026-12-27T04:30:00.000Z' }); // 10:00 IST, 7 days on
+  const job = m.posts.find(p => p.path === '/v1/followups');
+  assert.equal(job.auth, 'Bearer doctor-token');
+  assert.deepEqual(job.body, { patientId: visit.patientId, encounterId: 'i1', instructions: done.instructions, dueAt: '2026-12-27T04:30:00.000Z', language: 'kn' });
+});
+
+test('an unconfirmed debrief is held for review and never shared', async (t) => {
+  const f = fakes();
+  const m = withMemory(f);
+  const { send, tick } = await start(t, { env: debriefEnv, fetcher: m.fetcher, memory: Promise.resolve(null) });
+  await send('POST', '/debriefs', visit);
+  f.executions.set('exec-1', completed({ Debrief: { instructions: { subjective: 'Rest.' }, doctor_confirmed: { objective: 'No' } } }));
+  tick(20000);
+  const r = (await send('GET', '/debriefs/b1')).data;
+  assert.deepEqual([r.status, r.instructions], ['needs_review', undefined]);
+  assert.equal(m.posts.length, 0);
+  assert.equal((await send('POST', '/debriefs', { ...visit, bookingId: 'b2', language: 'xx' })).status, 400);
+  assert.equal((await send('GET', '/debriefs/none')).status, 404);
+});
+
+test('live debrief needs its agent configured', async (t) => {
+  const { send } = await start(t, { env: liveEnv, fetcher: fakes().fetcher });
+  assert.deepEqual((await send('POST', '/debriefs', visit)).data, { error: 'debrief_not_configured' });
+});
+
+test('follow-up call uses the variables the agent prompt expects and saves the reply', async (t) => {
+  const f = fakes();
+  const job = { id: 'job-1', patientId: visit.patientId, encounterId: 'i1', instructions: 'Rest for a week.', language: 'kn' };
+  const m = withMemory(f, { jobs: [job] });
+  const app = createApp({ env: debriefEnv, fetcher: m.fetcher, memory: Promise.resolve(null), log: quiet, mockDelayMs: 10 });
+  const server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
+  t.after(() => server.close());
+  await fetch(`http://127.0.0.1:${server.address().port}/debriefs`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(visit) });
+  await app.locals.followups.tick();
+  const call = f.calls.filter(c => c.url === BOLNA + '/call').at(-1);
+  assert.equal(call.body.agent_id, 'followup-agent');
+  assert.equal(call.body.recipient_phone_number, '+911111111111'); // Test patient only, without a recipients file.
+  assert.deepEqual(call.body.agent_data, { language: 'kn' });
+  assert.deepEqual({ ...call.body.user_data }, { followup_id: 'job-1', patient_id: visit.patientId, encounter_id: 'i1', language: 'kn',
+    instructions: 'Rest for a week.', patient_name: 'Ravi', doctor_name: 'A', booking_id: 'b1', concern: 'Right knee pain on stairs.' });
+  assert.deepEqual(m.posts.filter(p => p.path === '/v1/followups/status').map(p => p.body.status), ['dispatching', 'queued']);
+  f.executions.set('exec-2', completed({ 'Follow-up': { understood_instructions: { objective: 'Yes' }, warning_signs_reported: { objective: 'Yes' },
+    warning_details: { subjective: 'Knee very swollen and hot' }, patient_questions: { subjective: 'Can I take it with milk?' } } }));
+  await app.locals.followups.tick();
+  const saved = m.posts.find(p => p.path === '/v1/updates');
+  assert.equal(saved.auth, 'Bearer voice-token');
+  assert.equal(saved.body.encounterId, 'i1');
+  assert.match(saved.body.text, /Understood: yes\. Questions for the doctor: Can I take it with milk\? CLINICIAN REVIEW NEEDED: .*Knee very swollen and hot/);
+});
+
+test('mock debrief completes with labelled sample instructions', async (t) => {
+  const { send } = await start(t, { env: {}, fetcher: fakes().fetcher });
+  assert.deepEqual((await send('POST', '/debriefs', visit)).data, { bookingId: 'b1', status: 'simulated', mode: 'mock' });
+  await new Promise(r => setTimeout(r, 30));
+  const r = (await send('GET', '/debriefs/b1')).data;
+  assert.equal(r.status, 'complete');
+  assert.match(r.instructions, /^Simulated debrief/);
+  assert.equal(r.followup.reason, 'memory_not_configured');
+});
+
+test('a finished non-emergency intake briefs the doctor once, even with no booking', async (t) => {
+  const f = fakes();
+  const { send, tick } = await start(t, { env: liveEnv, fetcher: f.fetcher });
+  await send('POST', '/intakes', intake);
+  Object.assign(f.executions.get('exec-1'), completed({ Intake: {
+    summary: { subjective: 'Right knee pain since Saturday, worse on stairs.' },
+    corrections: { subjective: 'none' },
+    unknowns: { subjective: 'Medicines' },
+    'visit purpose': { subjective: 'Advice on managing stairs' },
+    'in person appointment': { objective: 'Not sure' },
+    'possible emergency': { objective: 'No' },
+  } }));
+  const r = await send('GET', '/intakes/i1');
+  assert.equal(r.data.status, 'complete');
+  await new Promise(res => setImmediate(res));
+  const calls = briefingCalls(f);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.user_data.booking_id, 'intake-i1');
+  assert.equal(calls[0].body.user_data.brief, 'Patient reports: Right knee pain since Saturday, worse on stairs. Still unknown: Medicines. Main question: Advice on managing stairs. The patient is not sure about an in-person appointment; no visit is booked yet. Patient prefers Kannada.');
+  tick(2000);
+  await send('GET', '/intakes/i1');
+  assert.equal(briefingCalls(f).length, 1);
+});
+
+test('BRIEF_DOCTOR_AFTER_INTAKE=off keeps doctor calls to bookings and emergencies', async (t) => {
+  const f = fakes();
+  const { send } = await start(t, { env: { ...liveEnv, BRIEF_DOCTOR_AFTER_INTAKE: 'off' }, fetcher: f.fetcher });
+  await send('POST', '/intakes', intake);
+  Object.assign(f.executions.get('exec-1'), completed({ Intake: { summary: { subjective: 'Knee pain.' } } }));
+  await send('GET', '/intakes/i1');
+  await new Promise(res => setImmediate(res));
+  assert.equal(briefingCalls(f).length, 0);
 });

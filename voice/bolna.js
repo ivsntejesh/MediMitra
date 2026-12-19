@@ -149,4 +149,43 @@ function interpretBriefing(execution) {
     doctorRequests: list(fields.doctor_requests).join(', ') || null };
 }
 
-module.exports = { bolnaClient, interpretIntake, interpretBriefing, questionList, extractions, E164, AGENT_LANGUAGES };
+// Shared by the post-visit calls: failed, pending or a completed execution's fields.
+function finished(execution) {
+  const status = execution?.status;
+  if (FAILED_STATUSES.has(status)) return { state: 'failed', error: execution.termination_reason || status };
+  if (status !== 'completed') return { state: 'pending' };
+  if (execution.answered_by_voice_mail || execution.termination_reason === 'voicemail_reached') return { state: 'failed', error: 'voicemail' };
+  return { state: 'complete', fields: extractions(execution.extracted_data) };
+}
+
+// Doctor Debrief: the instructions the doctor confirmed in the read-back and
+// when the patient should be followed up. Unconfirmed reports are not used.
+function interpretDebrief(execution) {
+  const r = finished(execution);
+  if (r.state !== 'complete') return r;
+  const f = r.fields;
+  const days = Number(String(f.followup_in_days ?? '').replace(/[^\d.]/g, ''));
+  return {
+    state: 'complete',
+    instructions: typeof f.instructions === 'string' && !NONE.test(f.instructions.trim()) ? f.instructions.trim().slice(0, 4000) : '',
+    confirmed: yes(f.doctor_confirmed),
+    followupInDays: Number.isFinite(days) && days > 0 && days <= 365 ? Math.round(days) : null,
+    followupDueAt: typeof f.followup_due_at === 'string' && Number.isFinite(Date.parse(f.followup_due_at)) ? f.followup_due_at : null,
+  };
+}
+
+// Patient Follow-up: what the patient said back.
+function interpretFollowup(execution) {
+  const r = finished(execution);
+  if (r.state !== 'complete') return r;
+  const f = r.fields;
+  return {
+    state: 'complete',
+    understood: choice(f.understood_instructions),
+    warningSigns: yes(f.warning_signs_reported),
+    warningDetails: text(f.warning_details).slice(0, 500),
+    questions: questionList(f.patient_questions),
+  };
+}
+
+module.exports = { bolnaClient, interpretIntake, interpretBriefing, interpretDebrief, interpretFollowup, questionList, extractions, E164, AGENT_LANGUAGES };

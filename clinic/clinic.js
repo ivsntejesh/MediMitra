@@ -39,6 +39,22 @@ export function clinic({now=Date.now, slots=calendar(now()), schedule=setTimeout
       b.state=data.status
     } catch { b.state='failed' }
   }
+  // Post-visit Doctor Debrief call: the doctor confirms what they advised, and
+  // voice turns it into the patient's written instructions and follow-up call.
+  async function debrief(b,manual=false) {
+    if(b.debriefState && !(manual && b.debriefState==='failed')) return
+    b.debriefState='sending'
+    try {
+      const r=await fetch(voice+'/debriefs',{method:'POST',redirect:'error',
+        headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(5000),
+        body:JSON.stringify({bookingId:b.bookingId,intakeId:b.intakeId,patientId:b.patientId,patientName:b.patientName,
+          doctor:b.doctor,startsAt:b.startsAt,language:b.language,brief:b.brief.slice(0,1000),concern:b.summary.slice(0,1000)})})
+      const data=await r.json()
+      if(r.status!==202 || data.bookingId!==b.bookingId) throw Error()
+      b.debriefState=data.status
+    } catch { b.debriefState='failed' }
+  }
+  const debriefAfter=(Number(process.env.DEBRIEF_AFTER_MINUTES)||30)*minute
   return async (req,res)=>{
     function reply(code,data) {
       res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'})
@@ -160,6 +176,13 @@ export function clinic({now=Date.now, slots=calendar(now()), schedule=setTimeout
         try { return reply(200,await (b.patientId?memory.forPatient(b.patientId):memory).doctorNote(b.intakeId,data.text,data.requestKey,bearer)) }
         catch { return error(503,'note_not_saved_check_credential') }
       }
+      const debriefRoute=route.match(/^POST \/bookings\/([\w-]+)\/debrief$/)
+      if(debriefRoute){
+        const b=bookings.get(debriefRoute[1])
+        if(!b) return error(404,'booking_missing')
+        await debrief(b,true)
+        return b.debriefState==='failed'?error(503,'voice_unavailable'):reply(200,{status:b.debriefState})
+      }
       const trigger=route.match(/^POST \/bookings\/([\w-]+)\/brief$/)
       if(trigger){
         const b=bookings.get(trigger[1])
@@ -176,9 +199,9 @@ export function clinic({now=Date.now, slots=calendar(now()), schedule=setTimeout
       }
       let input
       try { input=JSON.parse(body)??{} } catch { return error(400,'invalid_json') }
-      const {intakeId,slotId,language,summary,unknowns,patientId}=input
+      const {intakeId,slotId,language,summary,unknowns,patientId,patientName}=input
       if((patientId!==undefined && !id(patientId)) || !id(intakeId)||!id(slotId)||!valid(language)||!valid(summary)||
-        !Array.isArray(unknowns)||!unknowns.every(valid)) return error(400,'invalid_booking')
+        !Array.isArray(unknowns)||!unknowns.every(valid)||(patientName!==undefined && !(valid(patientName) && patientName.length<=60))) return error(400,'invalid_booking')
       const slot=slots.find(s=>s.slotId===slotId)
       if(!slot) return error(404,'slot_missing')
       if(!supportsLanguage(slot,language)) return error(400,'language_mismatch')
@@ -203,11 +226,12 @@ export function clinic({now=Date.now, slots=calendar(now()), schedule=setTimeout
         if(!calendarEvent) return error(409,'slot_taken')
         const brief=`Your ${visitTime.format(start)} IST patient prefers ${languageNames[language]??language}. `+
           'Patient reports: '+summary+(unknowns.length?' Unknown: '+unknowns.join(', ')+'.':'')
-        const b={doctor:slot.doctor,startsAt:slot.startsAt,language,patientId,
+        const b={doctor:slot.doctor,startsAt:slot.startsAt,language,patientId,patientName,
           ...confirmation(bookingId),summary,unknowns,brief,state:'scheduled',...calendarEvent}
         reserved.add(slotId)
         bookings.set(bookingId,b)
         console.log('Confirmed intake',intakeId)
+        schedule(()=>debrief(b),Math.max(0,start+debriefAfter-now()))?.unref?.()
         schedule(()=>send(b),Math.max(0,start-10*minute-now()))?.unref?.()
         return reply(201,confirmation(bookingId))
       } finally { finish() }

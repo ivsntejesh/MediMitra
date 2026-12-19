@@ -6,7 +6,37 @@ medications with exact instructions, next steps and follow-up date. Ask the
 doctor to confirm the captured report and date before ending the call. The
 system records the doctor's instructions and schedules the patient check-in.
 
-## Integration
+## Built-in flow (Bolna agents)
+
+1. **Doctor Debrief** (`BOLNA_DEBRIEF_AGENT_ID`, "MediMitra - Doctor Debrief
+   (Post-Visit)"). Clinic posts `POST /debriefs` to voice
+   `DEBRIEF_AFTER_MINUTES` (default 30) after the visit starts, or when the
+   doctor taps "Call me now to record my advice" on the dashboard. Voice
+   calls the test doctor with `{booking_id, patient_name, patient_language,
+   brief}`; the patient name is the Telegram first name.
+2. Voice polls the call. Extractions `instructions`, `doctor confirmed` and
+   `followup in days` (created by `voice/scripts/setup-extractions.js`).
+   Without a confirmed read-back the debrief is `needs_review` and nothing
+   reaches the patient. A confirmed one is saved with `DOCTOR_MEMORY_TOKEN`
+   as a follow-up job due at 10:00 IST that many days after the visit, or as
+   a doctor note when no date was given.
+3. **Telegram** polls `GET /debriefs/:bookingId` from the visit time for two
+   days and sends the patient the confirmed instructions and follow-up date.
+4. **Patient Follow-up** (`BOLNA_FOLLOWUP_AGENT_ID`, "MediMitra - Patient
+   Follow-up (Doctor's Instructions)"). The worker (`FOLLOWUPS_ENABLED=1`)
+   calls when the job is due, with `patient_name`, `doctor_name`,
+   `booking_id`, `concern` and `instructions`, the variables its prompt uses.
+   Without `FOLLOWUP_RECIPIENTS_FILE`, live mode calls only
+   `TEST_PATIENT_PHONE`. Extractions `understood instructions`, `warning
+   signs reported`, `warning details` and `patient questions` are saved on
+   the same encounter; warning signs are marked CLINICIAN REVIEW NEEDED.
+
+`start-demo.js` sets `DOCTOR_MEMORY_TOKEN` and `FOLLOWUPS_ENABLED`. Debriefs
+and in-flight follow-up calls live in voice's memory unless
+`DEBRIEF_STATE_FILE` is set; Telegram's watches stop when `web` restarts.
+
+## Integration (external webhook)
+
 
 The consultation callback at `POST /callbacks/consultation` accepts
 `{"executionId":"..." }` with a bearer `DOCTOR_CALLBACK_SECRET`. It retrieves

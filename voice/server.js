@@ -21,6 +21,20 @@ function emergencyBrief({ where, trigger, summary, concern, details, unknowns, l
   return parts.join(' ').slice(0, 1000);
 }
 
+// Doctor brief for a finished intake call that was not an emergency. Only
+// facts the call produced.
+function intakeBrief({ summary, corrections, unknowns, visitPurpose, inPersonAppointment, language }) {
+  const end = s => String(s).trim().replace(/[.\s]+$/, '') + '.';
+  const visit = { yes: 'wants an in-person appointment', no: 'does not want an in-person appointment', not_sure: 'is not sure about an in-person appointment' };
+  const parts = ['Patient reports: ' + end(summary)];
+  if (corrections?.length) parts.push('Corrected during read-back: ' + end(corrections.join(', ')));
+  if (unknowns?.length) parts.push('Still unknown: ' + end(unknowns.join(', ')));
+  if (visitPurpose) parts.push('Main question: ' + end(visitPurpose));
+  if (visit[inPersonAppointment]) parts.push(`The patient ${visit[inPersonAppointment]}; no visit is booked yet.`);
+  if (LANGUAGE_NAMES[language]) parts.push(`Patient prefers ${LANGUAGE_NAMES[language]}.`);
+  return parts.join(' ').slice(0, 1000);
+}
+
 // VOICE_MODE=live places real Bolna calls, only to the test numbers in .env.
 // Anything else (the default) keeps the simulated calls.
 function liveConfig(env) {
@@ -40,6 +54,8 @@ function liveConfig(env) {
 
 function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.now, mockDelayMs=3000, log=console}={}) {
   const live = liveConfig(env);
+  // BRIEF_DOCTOR_AFTER_INTAKE=off keeps doctor calls to bookings and emergencies.
+  const briefAfterIntake = (env.BRIEF_DOCTOR_AFTER_INTAKE || 'on') !== 'off';
   const bolna = live ? bolnaClient({apiKey:env.BOLNA_API_KEY, baseUrl:env.BOLNA_API_URL || undefined, fetcher}) : null;
   if (memory === undefined) {
     memory = env.MEMORY_URL
@@ -48,8 +64,12 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
     memory.catch(()=>{}); // Reported per request as memory_unavailable.
   }
   const app = express();
-  app.locals.followups = require('./followup-worker').followupWorker({env,fetcher,bolna,log});
   app.use(express.json({ limit: '16kb' }));
+  // Post-visit: Doctor Debrief call -> confirmed instructions -> follow-up job
+  // -> Patient Follow-up call (worker), using the debrief's names and context.
+  app.locals.debriefs = require('./debrief').debriefs(app,{env,live,bolna,fetcher,now,log,mockDelayMs});
+  app.locals.followups = require('./followup-worker').followupWorker({env,fetcher,bolna,log,
+    contextFor: (patientId, encounterId) => app.locals.debriefs.contextFor(patientId, encounterId)});
   require('./consultation-report')(app,{env,bolna});
   const intakes = new Map();
   const briefings = new Map();
@@ -117,6 +137,11 @@ function createApp({env=process.env, fetcher=globalThis.fetch, memory, now=Date.
             trigger: result.emergencyReason, summary: result.stoppedEarly ? '' : result.summary,
             concern: record.concern, details: record.details, unknowns: result.unknowns, language: record.language }))
             .catch(() => {}); // Logged inside; the patient's status is not held up.
+          // Every other finished intake also briefs the doctor, booked or not.
+          // A booking made during the call is briefed by the clinic instead.
+          else if (briefAfterIntake && !record.booking) placeBriefing('intake-' + record.intakeId, record.intakeId,
+            intakeBrief({ ...result, language: record.language }), record.patientId)
+            .catch(() => {}); // Logged inside.
         } else if (result.state === 'failed') {
           Object.assign(record, {status:'failed', error:result.error});
           log.log('[voice] intake failed', record.intakeId, result.error);
@@ -392,6 +417,7 @@ module.exports = { createApp };
 if (require.main === module) {
   const app = createApp();
   app.locals.callbacks.start();
+  app.locals.debriefs.start();
   app.locals.followups.start();
   const mode = (process.env.VOICE_MODE || 'mock') === 'live' ? 'live' : 'mock';
   app.listen(Number(process.env.PORT || 3001), '127.0.0.1', () => console.log(`[voice] ${mode} service ready`));

@@ -149,6 +149,11 @@ function renderDetail(v){
     const status=el('p','feedback');panel.append(status)
     brief.onclick=async()=>{brief.disabled=true;try{const data=await post(path+'/brief');status.textContent='Briefing '+data.status;await reload(false)}catch{status.textContent='Voice service unavailable.'}finally{brief.disabled=false}}
   }
+  if(v.kind==='legacy' && (!v.debriefState || v.debriefState==='failed')){
+    const debrief=el('button','secondary','Call me now to record my advice');debrief.type='button';panel.append(debrief)
+    const status=el('p','feedback');panel.append(status)
+    debrief.onclick=async()=>{debrief.disabled=true;try{const data=await post(path+'/debrief');status.textContent='Post-visit debrief call '+data.status+'. The patient gets your confirmed instructions on Telegram and a follow-up call.';await reload(false)}catch{status.textContent='Voice service unavailable.'}finally{debrief.disabled=false}}
+  }
 }
 async function fetchWorkspace(token,patientId){
   const [matched,legacy]=await Promise.all([post('matched-bookings/list',{patientId:patientId||undefined},token),post('workspace/legacy',{patientId:patientId||undefined},token)])
