@@ -8,9 +8,9 @@ MediMitra collects and organises what the patient says. It never diagnoses or gi
 
 ## Demo video
 
-[![MediMitra demo video: patient intake on Telegram through to the doctor's follow-up](docs/demo-thumbnail.jpg)](docs/medimitra-demo.mp4)
+https://github.com/user-attachments/assets/ac5850ea-f4af-4a38-bf07-f41e595209e9
 
-Watch the [4-minute walkthrough](docs/medimitra-demo.mp4) (silent, 1080p). It follows a fictional patient from the Telegram chat, through the Bolna call, booking and the doctor's briefing, to the post-visit follow-up. Each step is labelled as working in the build or designed.
+Watch the demo above. It follows a fictional patient from the Telegram chat, through the Bolna call, booking and the doctor's briefing, to the post-visit follow-up. Each step is labelled as working in the build or designed.
 
 ## Contents
 
