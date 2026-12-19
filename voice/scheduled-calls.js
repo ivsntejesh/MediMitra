@@ -51,12 +51,15 @@ function scheduledCalls({
         rec.state = 'cancelled'; return;
       }
       const ctx = await contextFor(rec.intakeId).catch(() => ({}));
+      // Keys match the variables in the Bolna "MediMitra - Patient Intake" prompt:
+      // {intake_id}, {concern}, {details}, {language}. Extra keys are harmless.
       const user_data = {
-        patient_name: rec.name || 'there',
-        scheduled_for: new Date(rec.startsAt).toLocaleString('en-IN', { timeZone: zone }),
-        intake_summary: ctx.summary || rec.notes || 'No chat summary available',
-        intake_context: (ctx.history || '').slice(0, 2000),
         intake_id: rec.intakeId || '',
+        concern: ctx.concern || ctx.summary || rec.notes || '',
+        details: [ctx.summary, ctx.history].filter(Boolean).join('. ').slice(0, 2000),
+        language: ctx.language || env.CALLBACK_LANGUAGE || 'hi',
+        patient_name: rec.name || '',
+        scheduled_for: new Date(rec.startsAt).toLocaleString('en-IN', { timeZone: zone }),
       };
       if (!live) {
         rec.state = 'simulated'; rec.userData = user_data;

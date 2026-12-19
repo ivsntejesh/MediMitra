@@ -30,11 +30,11 @@ app.post('/intakes', async (req, res) => {
     }
   } catch { return res.status(503).json({error:'memory_unavailable'}); }
   if (!consent) {
-    const record = { intakeId, status: 'complete', mode: 'text', summary: (details?.trim() || concern).trim(), unknowns: [] };
+    const record = { intakeId, status: 'complete', mode: 'text', summary: (details?.trim() || concern).trim(), unknowns: [], concern, language };
     intakes.set(intakeId, record);
     return res.status(202).json(record);
   }
-  const record = { intakeId, status: 'pending', mode: 'mock' };
+  const record = { intakeId, status: 'pending', mode: 'mock', concern, language };
   intakes.set(intakeId, record);
   console.log('[voice] intake', intakeId, 'mock');
   setTimeout(() => {
@@ -87,7 +87,7 @@ const callbacks = scheduledCalls({
     const shared = await memory.catch(() => null);
     const ctx = shared ? await shared.context().catch(() => null) : null;
     const history = (ctx?.entries || []).map(e => e.source + ': ' + e.text).join('\n');
-    return { summary: record?.summary, history };
+    return { summary: record?.summary, concern: record?.concern, language: record?.language, history };
   },
 });
 callbacks.routes(app);

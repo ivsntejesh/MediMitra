@@ -14,8 +14,9 @@ Setup on Cal.com: create a 15-minute event type "MediMitra callback", add a
 required **Attendee phone number** booking question (or use the "Attendee phone"
 location), copy its ID into `CAL_CALLBACK_EVENT_ID` and its public link into
 `CAL_BOOKING_URL`. Create an API key under Settings > Developer and put it in
-`voice/.env` as `CAL_API_KEY`. In the Bolna agent prompt use
-`{{patient_name}}`, `{{intake_summary}}`, `{{intake_context}}` and `{{scheduled_for}}`.
+`voice/.env` as `CAL_API_KEY`. The call sends `user_data` with `intake_id`,
+`concern`, `details`, `language` (the variables the Patient Intake agent prompt
+already uses as `{intake_id}` etc.), plus `patient_name` and `scheduled_for`.
 
 Endpoints (also reachable from web/ as `/voice/...`):
 

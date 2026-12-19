@@ -32,7 +32,8 @@ test('poll arms a timer at the slot and dials Bolna with chat context', async ()
   await timers[0].fn();
   assert.equal(bolna.length, 1);
   assert.equal(bolna[0].recipient_phone_number, '+919900000001');
-  assert.equal(bolna[0].user_data.intake_summary, 'Right knee pain for in1');
+  assert.equal(bolna[0].user_data.details, 'Right knee pain for in1');
+  assert.equal(bolna[0].user_data.intake_id, 'in1');
   assert.equal(sc.calls.get('u1').state, 'queued');
 });
 
